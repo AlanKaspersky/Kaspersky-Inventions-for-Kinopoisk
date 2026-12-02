@@ -15,6 +15,7 @@
     "content_scripts": [
         {
             "matches": ["https://www.kinopoisk.ru/*"],
+            "css": ["styles/ratings-tabs.css", "styles/collection-charts.css"],
             "js": ["dist/content.js"],
             "run_at": "document_idle"
         }

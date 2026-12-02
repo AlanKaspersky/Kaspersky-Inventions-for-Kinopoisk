@@ -3,6 +3,7 @@ import { DatabaseConnection, STORES } from "../../../source/core/database/connec
 import type { RatedWork, WorkMetadata } from "../../../source/core/database/models.ts";
 import { resolvePageProfile } from "../../../source/core/profile.ts";
 import { Settings } from "../../../source/core/settings.ts";
+import { RatingSync } from "../../../source/core/rating-sync.ts";
 import { assert } from "./support.ts";
 
 const now = "2026-01-02T03:04:05.000Z";
@@ -116,6 +117,33 @@ export async function testDatabase(): Promise<void> {
                 (await collections.listRatings("41")).length === 2,
             "A large write and its indexed reads remain scoped to the intended profile",
         );
+
+        const sync = new RatingSync(db);
+        const unverified = await sync.begin("41");
+        const unverifiedResult = await sync.append("41", unverified.token, unverified.nextUrl, null, [entry(101, 9)], null);
+        assert(unverifiedResult?.count === 2 && unverifiedResult.reconciled === false,
+            "An unverified snapshot preserves ratings missing from the response");
+
+        const partial = await sync.begin("41");
+        const nextUrl = partial.nextUrl + "page/2/";
+        assert(await sync.append("41", partial.token, partial.nextUrl, nextUrl, [entry(101, 9)],
+            { first: 1, last: 1, total: 3 }) === null, "A partial scan is staged");
+        const truncated = await Promise.allSettled([
+            sync.append("41", partial.token, nextUrl, null, [entry(102, 8)], { first: 2, last: 2, total: 3 }),
+        ]);
+        assert(truncated[0]?.status === "rejected" && (await collections.listRatings("41")).length === 2,
+            "A truncated confirmed range cannot overwrite the previous collection");
+        await sync.pause("41", partial.token, 0, true);
+
+        const complete = await sync.begin("41");
+        const result = await sync.append("41", complete.token, complete.nextUrl, null, [entry(101, 9)],
+            { first: 1, last: 1, total: 1 });
+        assert(result?.removed === 1 && result.count === 1, "A verified list deletes only missing ratings");
+        assert(await collections.readMetadata(100) && (await collections.listRatings("42")).some((rating) => rating.kinopoiskId === 100),
+            "Removing a rating leaves shared metadata and other profiles intact");
+        const empty = await sync.begin("41");
+        const cleared = await sync.append("41", empty.token, empty.nextUrl, null, [], { first: 0, last: 0, total: 0 });
+        assert(cleared?.removed === 1 && cleared.count === 0, "A verified empty list removes the final rating");
     } finally {
         await db.close();
     }

@@ -46,14 +46,19 @@ export class Collections {
       requestResult<UserRating[]>(tx.objectStore(STORES.ratings).index(RATINGS_BY_PROFILE).getAll(profileId)));
   }
 
-  listRatedWorks(profileId: string): Promise<RatedWork[]> {
-    return this.db.run([STORES.works, STORES.ratings], "readonly", async (tx) => {
+  listRatedWorks(profileId: string, includeMetadata = false): Promise<RatedWork[]> {
+    const stores = includeMetadata ? [STORES.works, STORES.ratings, STORES.metadata] as const : [STORES.works, STORES.ratings] as const;
+    return this.db.run(stores, "readonly", async (tx) => {
       const works = tx.objectStore(STORES.works);
+      const metadataStore = includeMetadata ? tx.objectStore(STORES.metadata) : null;
       const ratings = await requestResult<UserRating[]>(tx.objectStore(STORES.ratings).index(RATINGS_BY_PROFILE).getAll(profileId));
       return Promise.all(ratings.map(async ({ profileId: _profileId, ...rating }) => {
-        const work = await requestResult<Work | undefined>(works.get(rating.kinopoiskId));
+        const [work, metadata] = await Promise.all([
+          requestResult<Work | undefined>(works.get(rating.kinopoiskId)),
+          metadataStore ? requestResult<WorkMetadata | undefined>(metadataStore.get(rating.kinopoiskId)) : undefined,
+        ]);
         if (!work) throw new Error("Missing work for a rating");
-        return { work, rating };
+        return metadata ? { work, rating, metadata } : { work, rating };
       }));
     });
   }

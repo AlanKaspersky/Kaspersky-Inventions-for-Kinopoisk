@@ -21,6 +21,7 @@ function paragraph(text: string): HTMLParagraphElement {
 export interface PanelNotice {
     phase: "syncing" | "saving" | "done" | "error" | "idle";
     text: string;
+    progress?: number;
 }
 
 interface PanelActions {
@@ -38,24 +39,9 @@ export interface RatingsPanel {
     setTotal?(total: number | undefined): void;
 }
 
-const icons = {
-    sync: "M20 7v5h-5M4 17v-5h5m-4.1-3a8 8 0 0 1 13.2-3.1L20 12m-16 0 1.9 6.1A8 8 0 0 0 19.1 15",
-    import: "M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4",
-    export: "M12 4v12m-4-4 4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4",
-};
-
-function button(label: string, action: () => void, icon?: keyof typeof icons): HTMLButtonElement {
+function button(label: string, action: () => void): HTMLButtonElement {
     const node = document.createElement("button");
     node.type = "button";
-    if (icon) {
-        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        svg.setAttribute("viewBox", "0 0 24 24");
-        svg.setAttribute("aria-hidden", "true");
-        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-        path.setAttribute("d", icons[icon]);
-        svg.append(path);
-        node.append(svg);
-    }
     node.append(label);
     node.addEventListener("click", action);
     return node;
@@ -78,17 +64,17 @@ function collectionControls(
     status.setAttribute("role", "status");
     const controls = document.createElement("div");
     controls.className = "controls";
-    const sync = button("Синхронизировать", actions.sync, "sync");
+    const sync = button("Синхронизировать", actions.sync);
     const syncLabel = sync.lastChild;
     sync.className = "accent";
     const stop = button("Остановить", actions.cancel);
     stop.hidden = true;
-    const exportButton = button("Экспорт", actions.exportFile, "export");
+    const exportButton = button("Экспорт", actions.exportFile);
     const file = document.createElement("input");
     file.type = "file";
     file.accept = ".json,application/json";
     file.hidden = true;
-    const importButton = button("Импорт", () => file.click(), "import");
+    const importButton = button("Импорт", () => file.click());
     file.addEventListener("change", () => {
         const selected = file.files?.item(0);
         file.value = "";
@@ -113,12 +99,12 @@ function collectionControls(
         status.textContent = notice?.text ?? (summary.canResume ? "Есть незавершённая загрузка." :
             summary.count ? "Оценки сохранены локально." : "Для использования расширенных функций синхронизируй коллекцию.");
         status.dataset.phase = notice?.phase ?? "idle";
-        if (syncing) progress.removeAttribute("value");
-        else progress.value = total ? Math.min(summary.count / total, 1) : Number(summary.count > 0);
+        const metadata = summary.metadata;
+        progress.value = syncing ? (notice?.progress ?? 0) : metadata?.total ? metadata.processed / metadata.total : 0;
         if (syncLabel) syncLabel.textContent = summary.canResume ? "Продолжить" : "Синхронизировать";
         sync.disabled = busy;
         stop.hidden = !syncing;
-        exportButton.disabled = importButton.disabled = !summary.count || busy;
+        importButton.disabled = !summary.count || busy;
     }
     return {
         updateCollection(next, nextNotice) {

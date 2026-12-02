@@ -1,23 +1,9 @@
 import { parseRatingsRoute } from "../core/ratings-route.ts";
 import type { RatingsRoute } from "../core/ratings-route.ts";
-import tabsCss from "../../styles/ratings-tabs.css";
 
 const GRID_ATTRIBUTE = "data-cinemetrics-ratings-grid";
 const GRID = ':is(.styles_mainContainer__KZs1G,[class^="styles_mainContainer__"],[class*=" styles_mainContainer__"])';
 const SLOT = ':is(.styles_contentSlot__EAQzw,[class^="styles_contentSlot__"],[class*=" styles_contentSlot__"])';
-const stylesheet = new CSSStyleSheet();
-stylesheet.replaceSync(`
-    [${GRID_ATTRIBUTE}] {
-        grid-template-areas:
-            "topbar topbar topbar topbar topbar"
-            ". . . . ."
-            ". sidebar . cinemetrics ."
-            ". sidebar . main .";
-        grid-template-rows: auto 40px max-content auto;
-    }
-    [${GRID_ATTRIBUTE}] > [data-cinemetrics-ratings-panel] { grid-area: cinemetrics; }
-    ${tabsCss}
-`);
 
 export function findRatingsSlot(): HTMLElement | null {
     const known = document.querySelector<HTMLElement>(`${GRID} > ${SLOT}`);
@@ -85,12 +71,5 @@ export function observedProfileId(slot: HTMLElement | null, alias: string): stri
 export function setGridPlacement(previous: HTMLElement | null, next: HTMLElement | null): void {
     if (previous === next) return;
     previous?.removeAttribute(GRID_ATTRIBUTE);
-    if (next) {
-        next.setAttribute(GRID_ATTRIBUTE, "");
-        if (!document.adoptedStyleSheets.includes(stylesheet)) {
-            document.adoptedStyleSheets = [...document.adoptedStyleSheets, stylesheet];
-        }
-    } else {
-        document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== stylesheet);
-    }
+    next?.setAttribute(GRID_ATTRIBUTE, "");
 }

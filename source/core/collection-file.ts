@@ -1,12 +1,13 @@
 import { isLocalRatingDate, isUserRating } from "./rating-list.ts";
 import { isRecord, isWorkId } from "./validation.ts";
 import type { RatedWork } from "./database/models.ts";
+import { normalizeWorkMetadata, readListFacts, readWorkMetadata, readWorkReference } from "./work-metadata.ts";
 
 const FORMAT = "cinemetrics-ratings";
 export const MAX_IMPORT_BYTES = 24 * 1024 * 1024;
 
 export function readRatingEntries(input: unknown, legacySyncedAt?: string): RatedWork[] | null {
-    if (!Array.isArray(input) || !input.length) return null;
+    if (!Array.isArray(input)) return null;
     const entries: RatedWork[] = [];
     const seen = new Set<number>();
     for (const candidate of input as unknown[]) {
@@ -26,6 +27,12 @@ export function readRatingEntries(input: unknown, legacySyncedAt?: string): Rate
         if (date != null && (typeof date !== "string" || !isLocalRatingDate(date))) return null;
         const position = rating.position ?? (isRecord(rating.votePageData) ? rating.votePageData.position : undefined);
         const year = work.year;
+        const listFacts = readListFacts(work.listFacts ?? work.votePageData ?? (legacySyncedAt !== undefined ? work : undefined));
+        const reference = readWorkReference(work);
+        const metadata = legacySyncedAt !== undefined && reference && isRecord(candidate.metadata)
+            ? normalizeWorkMetadata(candidate.metadata, reference,
+                typeof candidate.metadataFetchedAt === "string" ? candidate.metadataFetchedAt : null)
+            : readWorkMetadata(candidate.metadata);
         seen.add(id);
         entries.push({
             work: {
@@ -34,6 +41,7 @@ export function readRatingEntries(input: unknown, legacySyncedAt?: string): Rate
                 title: title.trim(),
                 originalTitle: typeof work.originalTitle === "string" ? work.originalTitle : null,
                 year: typeof year === "number" && Number.isInteger(year) && year > 0 ? year : null,
+                ...(listFacts ? { listFacts } : {}),
             },
             rating: {
                 kinopoiskId: id,
@@ -43,6 +51,7 @@ export function readRatingEntries(input: unknown, legacySyncedAt?: string): Rate
                 position: typeof position === "number" && isWorkId(position) ? position : null,
                 syncedAt,
             },
+            ...(metadata?.kinopoiskId === id ? { metadata } : {}),
         });
     }
     return entries;

@@ -9,12 +9,15 @@ import { createPanel } from "./ratings-panel.ts";
 import type { PanelNotice, PanelState, RatingsPanel } from "./ratings-panel.ts";
 import { findNativeTabs, findRatingsSlot, nativeCollectionTotal, observedProfileId, setGridPlacement } from "./ratings-placement.ts";
 import { attachRatingsTabs } from "./ratings-tabs.ts";
-import { RatingsLoadError, synchronizeRatings } from "./ratings-loader.ts";
+import { synchronizeRatings } from "./ratings-loader.ts";
+import { synchronizeMetadata } from "./metadata-loader.ts";
+import { RatingsLoadError } from "./kinopoisk-loader.ts";
 
 type ResolvedState = Extract<PanelState, { kind: "resolved" }>;
 
 interface Page {
     route: RatingsRoute;
+    url: string;
     observedId: string | undefined;
     slot: HTMLElement | null;
     requestNumber: number;
@@ -50,14 +53,14 @@ function placePanel(): void {
     grid = nextGrid;
     if (host && slot && host.nextElementSibling !== slot) slot.before(host);
     if (current.tabs && (!slot || !host || !slot.contains(current.tabs.native.strip) ||
-        !current.tabs.native.all.isConnected || !current.tabs.native.online.isConnected)) {
+        !current.tabs.native.all.isConnected || !current.tabs.native.online.isConnected || !current.tabs.isMounted())) {
         current.tabs.dispose();
         current.tabs = null;
     }
     if (host && slot && !current.tabs) {
         const native = findNativeTabs(slot, current.route);
         if (native) {
-            current.tabs = attachRatingsTabs(native, () => {
+            current.tabs = attachRatingsTabs(slot, native, () => {
                 const state = current.state;
                 return current === page && state?.kind === "resolved"
                     ? { ...target(current), expectedProfileId: state.profileId }
@@ -86,7 +89,11 @@ function updateCollection(current: Page, state: ResolvedState, notice?: PanelNot
 function setPanel(current: Page, state: PanelState | null): void {
     const previous = current.state;
     if (state?.kind === "resolved" && previous?.kind === "resolved" && previous.profileId === state.profileId) {
-        if (previous.summary.count !== state.summary.count || previous.summary.canResume !== state.summary.canResume) {
+        if (previous.summary.count !== state.summary.count || previous.summary.canResume !== state.summary.canResume ||
+            previous.summary.metadata?.processed !== state.summary.metadata?.processed ||
+            previous.summary.metadata?.total !== state.summary.metadata?.total ||
+            previous.summary.metadata?.errors !== state.summary.metadata?.errors ||
+            previous.summary.missingDates !== state.summary.missingDates) {
             updateCollection(current, state);
         }
         return;
@@ -104,7 +111,7 @@ function setPanel(current: Page, state: PanelState | null): void {
         sync: () => void runAction(current, "sync"),
         cancel: () => current.task?.abort(),
         importFile: (file) => void runAction(current, "import", file),
-        exportFile: () => void runAction(current, "export"),
+        exportFile: () => void exportSnapshot(current),
     }) : null;
     if (!state) observer.disconnect();
     placePanel();
@@ -159,31 +166,71 @@ function download(json: string, profileId: string): void {
     setTimeout(() => URL.revokeObjectURL(url), 3000);
 }
 
-async function runAction(current: Page, action: "sync" | "import" | "export", file?: File): Promise<void> {
+async function exportSnapshot(current: Page): Promise<void> {
+    const state = current.state;
+    if (current !== page || state?.kind !== "resolved") return;
+    try {
+        const result = await sendRequest({ ...target(current), expectedProfileId: state.profileId, type: "export-ratings" });
+        if (result.type === "error") throw new RatingsLoadError(ERROR_TEXT[result.code]);
+        if (result.type !== "export-ratings") throw new Error("Unexpected export result");
+        if (current !== page) return;
+        download(result.json, state.profileId);
+        if (!current.task && current.state?.kind === "resolved") {
+            updateCollection(current, current.state, { phase: "done", text: "Файл оценок подготовлен." });
+        }
+    } catch (error) {
+        if (!current.task && current.state?.kind === "resolved") {
+            updateCollection(current, current.state, {
+                phase: "error", text: error instanceof RatingsLoadError ? error.message : ERROR_TEXT["storage-unavailable"],
+            });
+        } else {
+            console.warn("Cinemetrics export failed", error);
+        }
+    }
+}
+
+async function runAction(current: Page, action: "sync" | "import", file?: File): Promise<void> {
     const state = current.state;
     if (current !== page || current.task || state?.kind !== "resolved") return;
     const controller = new AbortController();
     current.task = controller;
     const scope = { ...target(current), expectedProfileId: state.profileId };
-    const show = (notice: PanelNotice, summary: CollectionSummary = state.summary) =>
+    let summary = state.summary;
+    const show = (notice: PanelNotice, next: CollectionSummary = summary) => {
+        summary = next;
         updateCollection(current, { ...state, summary }, notice);
+    };
     show(action === "sync"
         ? { phase: "syncing", text: "Подключение к Кинопоиску…" }
-        : { phase: "saving", text: action === "export" ? "Подготовка файла…" : "Проверка файла…" });
+        : { phase: "saving", text: "Проверка файла…" });
     try {
         if (action === "sync") {
-            const summary = await synchronizeRatings(scope, state.profileId, controller.signal, (pages, works) => {
+            let progress: number | undefined;
+            const reportRetry = (seconds: number, reason: string) => {
+                show({
+                    phase: "syncing", text: `${reason} Повтор через ${seconds} с.`,
+                    ...(progress !== undefined ? { progress } : {}),
+                });
+            };
+            const ratings = await synchronizeRatings(scope, state.profileId, controller.signal, (pages, works) => {
                 if (pages) show({ phase: "syncing", text: `Загружено страниц: ${pages} · оценок: ${works}` });
-            });
-            show({ phase: "done", text: "Оценки успешно сохранены." }, summary);
-            current.tabs?.refresh();
-        } else if (action === "export") {
-            const result = await sendRequest({ ...scope, type: "export-ratings" });
-            if (result.type === "error") throw new RatingsLoadError(ERROR_TEXT[result.code]);
-            if (result.type !== "export-ratings") throw new Error("Unexpected export result");
-            if (current !== page) return;
-            download(result.json, state.profileId);
-            show({ phase: "done", text: "Файл оценок подготовлен." });
+            }, reportRetry);
+            if (ratings) {
+                show({ phase: "syncing", text: "Оценки сохранены. Подготовка карточек…" }, ratings);
+                current.tabs?.refresh();
+            }
+            const metadata = await synchronizeMetadata(scope, controller.signal, (currentProgress) => {
+                const { processed, total } = currentProgress;
+                progress = total ? processed / total : 0;
+                show({ phase: "syncing", text: `Карточки: ${processed} из ${total}`, progress },
+                    { ...summary, metadata: currentProgress });
+            }, reportRetry);
+            const withoutDates = summary.missingDates ? ` Без даты оценки: ${summary.missingDates}.` : "";
+            const removed = summary.removed ? ` Удалено оценок: ${summary.removed}.` : "";
+            const incomplete = summary.reconciled === false ? " Для удаления требуется подтверждённый итог списка." : "";
+            const errors = metadata.errors ? ` Не удалось прочитать карточек: ${metadata.errors}.` : "";
+            show({ phase: "done", text: "Коллекция синхронизирована." + removed + withoutDates + errors + incomplete },
+                { ...summary, metadata, canResume: false });
         } else {
             if (!file || file.size > MAX_IMPORT_BYTES) throw new RatingsLoadError("Выбери JSON-файл размером до 24 МБ.");
             const json = await file.text();
@@ -203,6 +250,7 @@ async function runAction(current: Page, action: "sync" | "import" | "export", fi
     } finally {
         current.task = null;
         placePanel();
+        if (action === "sync") current.tabs?.refresh();
     }
 }
 
@@ -220,9 +268,13 @@ function refresh(): void {
     }
     if (!route) return;
     page ??= {
-        route, observedId: undefined, slot: null, requestNumber: 0, binding: false,
+        route, url: location.href, observedId: undefined, slot: null, requestNumber: 0, binding: false,
         panel: null, state: null, task: null, tabs: null,
     };
+    if (page.url !== location.href) {
+        page.tabs?.close();
+        page.url = location.href;
+    }
     observer.observe(document, { childList: true, subtree: route.view === "modern" });
     if (route.view === "legacy" && document.documentElement) {
         observer.observe(document.documentElement, { childList: true });

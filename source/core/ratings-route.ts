@@ -12,7 +12,7 @@ export interface RatingsRoute {
 }
 
 const MODERN_PATH = /^\/user\/([^/]+)\/movies\/voted-watched\/?$/;
-const LEGACY_PATH = /^\/user\/([^/]+)\/votes(?:\/list(?:\/(?:ord\/date|vs\/vote|perpage\/[1-9][0-9]*|page\/[1-9][0-9]*))*)?\/?$/;
+const LEGACY_PATH = /^\/user\/([^/]+)\/votes(?:\/200|\/list(?:\/(?:ord\/date|vs\/vote|perpage\/[1-9][0-9]*|page\/[1-9][0-9]*))*)?\/?$/;
 
 export function parseRatingsRoute(input: string): RatingsRoute | null {
   let url: URL;

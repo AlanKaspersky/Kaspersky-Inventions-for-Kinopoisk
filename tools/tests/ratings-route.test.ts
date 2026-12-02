@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseRequest } from "../../source/core/messaging.ts";
 import { parseRatingsRoute } from "../../source/core/ratings-route.ts";
+import { firstRatingsUrl, ratingsPageNumber } from "../../source/core/rating-list.ts";
 
 const origin = "https://www.kinopoisk.ru";
 
@@ -17,12 +18,16 @@ test("recognizes modern aliases and numeric ratings paths", () => {
 });
 
 test("recognizes legacy list pages with pagination", () => {
-    for (const tail of ["votes/", "votes/list/ord/date/vs/vote/perpage/200/page/2/"]) {
+    for (const tail of ["votes/", "votes/200", "votes/list/ord/date/vs/vote/perpage/200/page/2/"]) {
         assert.deepEqual(parseRatingsRoute(`${origin}/user/123/${tail}`), {
             view: "legacy",
             profile: { kind: "id", value: "123" },
         });
     }
+    const shortcut = `${origin}/user/123/votes/200`;
+    assert.equal(firstRatingsUrl("123", shortcut), shortcut);
+    assert.equal(ratingsPageNumber(shortcut, "123"), 1);
+    assert.equal(ratingsPageNumber(shortcut, "124"), null);
 });
 
 test("rejects foreign, malformed and unrelated paths", () => {

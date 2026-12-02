@@ -1,4 +1,4 @@
-import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -16,8 +16,19 @@ const shared = {
   legalComments: "none",
 } satisfies BuildOptions;
 
+const licenses = await Promise.all(["parse5", "entities"].map(async (name) => {
+  const license = await readFile(join(root, "node_modules", name, "LICENSE"), "utf8");
+  return `${name}\n${license.trim()}`;
+}));
+
 const [content, extension] = await Promise.all([
-  build({ ...shared, entryPoints: { content: "source/modules/content.ts" }, format: "iife", loader: { ".css": "text" } }),
+  build({
+    ...shared,
+    entryPoints: { content: "source/modules/content.ts" },
+    format: "iife",
+    loader: { ".css": "text" },
+    banner: { js: `/*!\n${licenses.join("\n\n")}\n*/` },
+  }),
   build({
     ...shared,
     entryPoints: { background: "source/modules/background.ts", options: "source/modules/options.ts" },

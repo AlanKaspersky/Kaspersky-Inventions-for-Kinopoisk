@@ -1,5 +1,7 @@
 import { KINOPOISK_ORIGIN } from "./ratings-route.ts";
 import { isRecord, isWorkId } from "./validation.ts";
+import { attribute, elements, textContent } from "./html.ts";
+import type { HtmlParent } from "./html.ts";
 import type { Person, WorkListFacts, WorkMetadata } from "./database/models.ts";
 
 export interface WorkReference {
@@ -117,6 +119,9 @@ export function readWorkMetadata(value: unknown): WorkMetadata | null {
     return {
         kinopoiskId: value.kinopoiskId,
         status,
+        title: string(value.title),
+        originalTitle: string(value.originalTitle),
+        year: count(value.year),
         description: string(value.description),
         poster: image(value.poster),
         genres: names(value.genres),
@@ -132,6 +137,9 @@ export function readWorkMetadata(value: unknown): WorkMetadata | null {
         contentRating: string(value.contentRating),
         numberOfEpisodes: count(value.numberOfEpisodes),
         numberOfSeasons: count(value.numberOfSeasons),
+        languages: names(value.languages),
+        productionCompanies: names(value.productionCompanies),
+        isFamilyFriendly: typeof value.isFamilyFriendly === "boolean" ? value.isFamilyFriendly : null,
         fetchedAt: fetchedAt && Number.isFinite(Date.parse(fetchedAt)) ? fetchedAt : null,
     };
 }
@@ -151,20 +159,25 @@ export function normalizeWorkMetadata(
     const duration = minutes(node.duration ?? node.timeRequired);
     return readWorkMetadata({
         kinopoiskId: work.kinopoiskId, status: "success", fetchedAt,
+        title: node.name, originalTitle: node.alternateName ?? node.alternativeHeadline,
+        year: /^(\d{4})(?:-|$)/.exec(string(node.datePublished) ?? "")?.[1],
         description: node.description, poster: node.image, genres: node.genre, countries: node.countryOfOrigin,
         directors: node.director, actors: node.actor, producers: node.producer, writers: node.author ?? node.creator,
         kinopoiskRating: rating.ratingValue, ratingCount: rating.ratingCount,
         duration: duration === null ? null : { minutes: duration, scope: work.type === "film" ? "work" : "unknown" },
         contentRating: node.contentRating, numberOfEpisodes: node.numberOfEpisodes, numberOfSeasons: node.numberOfSeasons,
+        languages: node.inLanguage, productionCompanies: node.productionCompany, isFamilyFriendly: node.isFamilyFriendly,
     });
 }
 
-export function parseWorkMetadata(doc: ParentNode, work: WorkReference, fetchedAt: string): WorkMetadata | null {
+export function parseWorkMetadata(doc: HtmlParent, work: WorkReference, fetchedAt: string): WorkMetadata | null {
     const withoutLink: Record<string, unknown>[] = [];
-    for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    let candidates = 0;
+    for (const script of elements(doc, (element) => element.tagName === "script" &&
+        attribute(element, "type") === "application/ld+json")) {
         const nodes: unknown[] = [];
         try {
-            nodes.push(JSON.parse(script.textContent ?? ""));
+            nodes.push(JSON.parse(textContent(script)));
         } catch (error) {
             if (error instanceof SyntaxError) continue;
             throw error;
@@ -176,12 +189,13 @@ export function parseWorkMetadata(doc: ParentNode, work: WorkReference, fetchedA
             } else if (isRecord(node)) {
                 nodes.push(node["@graph"], node.mainEntity);
                 if (!schemaType(node["@type"], work.type)) continue;
+                candidates++;
                 const link = node.url ?? node["@id"];
                 if (matchesWorkUrl(link, work)) return normalizeWorkMetadata(node, work, fetchedAt);
                 if (link == null) withoutLink.push(node);
             }
         }
     }
-    const sole = withoutLink.length === 1 ? withoutLink[0] : undefined;
+    const sole = candidates === 1 ? withoutLink[0] : undefined;
     return sole ? normalizeWorkMetadata(sole, work, fetchedAt) : null;
 }

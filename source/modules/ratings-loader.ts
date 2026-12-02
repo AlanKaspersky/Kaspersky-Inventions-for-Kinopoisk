@@ -1,103 +1,60 @@
 import { sendRequest } from "../core/messaging.ts";
 import type { PageTarget, Response as ExtensionResponse } from "../core/messaging.ts";
 import { parseRatingsPage, ratingsPageNumber } from "../core/rating-list.ts";
-import type { RatingsPage } from "../core/rating-list.ts";
+import { RATINGS_LEASE_MS } from "../core/rating-sync.ts";
 import type { CollectionSummary } from "../core/rating-sync.ts";
 import { ERROR_TEXT } from "../core/text.ts";
+import { delay, INTERVAL_MS, loadDocument, RatingsLoadError, retryTransient } from "./kinopoisk-loader.ts";
 
-const INTERVAL_MS = 2500;
-const REQUEST_TIMEOUT_MS = 15000;
-const RETRY_DELAY_MS = 2000;
-
-export class RatingsLoadError extends Error {
-    readonly availableAt: number;
-    readonly reset: boolean;
-    summary: CollectionSummary | undefined;
-
-    constructor(message: string, availableAt = 0, reset = false) {
-        super(message);
-        this.availableAt = availableAt;
-        this.reset = reset;
-    }
-}
+const FIRST_BAD_REQUEST_DELAY_MS = 5_000;
+const MAX_BAD_REQUEST_DELAY_MS = 120_000;
 
 function failure(response: ExtensionResponse): RatingsLoadError {
     return response.type === "error"
-        ? new RatingsLoadError(ERROR_TEXT[response.code], 0, response.code === "changed-list")
+        ? new RatingsLoadError(ERROR_TEXT[response.code], { reset: response.code === "changed-list" })
         : new RatingsLoadError(ERROR_TEXT["invalid-request"]);
 }
 
-function delay(milliseconds: number, signal: AbortSignal): Promise<void> {
-    signal.throwIfAborted();
-    return new Promise((resolve, reject) => {
-        const abort = () => {
-            clearTimeout(timer);
-            reject(new DOMException("Aborted", "AbortError"));
-        };
-        const timer = setTimeout(() => {
-            signal.removeEventListener("abort", abort);
-            resolve();
-        }, milliseconds);
-        signal.addEventListener("abort", abort, { once: true });
-    });
-}
-
-function retryAt(header: string | null): number {
-    const now = Date.now();
-    if (header && /^\d+$/.test(header)) {
-        const until = now + Number(header) * 1000;
-        if (Number.isSafeInteger(until)) return until;
-    }
-    const date = header ? Date.parse(header) : NaN;
-    return Number.isFinite(date) ? Math.max(now, date) : now + 60_000;
-}
-
-function httpFailure(response: Response): RatingsLoadError {
-    switch (response.status) {
-        case 400: return new RatingsLoadError("Кинопоиск отклонил запрос (400). Повтори попытку позже.");
-        case 401: return new RatingsLoadError("Войди в Кинопоиск и продолжи загрузку.");
-        case 403: return new RatingsLoadError("Кинопоиск запретил доступ к оценкам (403).");
-        case 404: return new RatingsLoadError("Страница оценок недоступна (404).");
-        case 429: return new RatingsLoadError(ERROR_TEXT["rate-limit"], retryAt(response.headers.get("Retry-After")));
-        default: return new RatingsLoadError(`Кинопоиск вернул ошибку HTTP ${response.status}. Повтори попытку позже.`);
-    }
-}
-
-async function fetchPage(url: string, profileId: string, signal: AbortSignal): Promise<RatingsPage> {
-    if (ratingsPageNumber(url, profileId) === null) throw new RatingsLoadError(ERROR_TEXT["changed-list"], 0, true);
-    const request = async () => {
+async function fetchPage(
+    url: string, profileId: string, signal: AbortSignal, report: (seconds: number, reason: string) => void,
+    renew: () => Promise<void>,
+) {
+    const number = ratingsPageNumber(url, profileId);
+    if (number === null) throw new RatingsLoadError(ERROR_TEXT["changed-list"], { reset: true });
+    let backoff = FIRST_BAD_REQUEST_DELAY_MS;
+    for (;;) {
         try {
-            return await fetch(url, {
-                credentials: "same-origin", redirect: "manual", cache: "no-store",
-                signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
-            });
-        } catch {
-            signal.throwIfAborted();
-            throw new RatingsLoadError("Ошибка подключения к Кинопоиску. Попробуй ещё раз.");
+            return await retryTransient(async (finalAttempt) => {
+                const result = await loadDocument(url, signal);
+                const page = ratingsPageNumber(result.url, profileId) === number
+                    ? parseRatingsPage(result.document, result.url, profileId, new Date().toISOString()) : null;
+                if (!page) throw new RatingsLoadError(ERROR_TEXT["changed-list"], { reset: true });
+                if (!finalAttempt && page.entries.some(({ rating }) => rating.ratedAt === null)) {
+                    throw new RatingsLoadError("Кинопоиск вернул страницу без части дат.", { transient: true });
+                }
+                return page;
+            }, signal, report);
+        } catch (error) {
+            if (!(error instanceof RatingsLoadError) || error.status !== 400) throw error;
+            const now = Date.now();
+            const deadline = Math.max(now + backoff, error.availableAt);
+            report(Math.ceil((deadline - now) / 1000), error.message);
+            try {
+                let remaining = deadline - Date.now();
+                while (remaining > 0) {
+                    signal.throwIfAborted();
+                    await renew();
+                    await delay(Math.min(remaining, RATINGS_LEASE_MS / 3), signal);
+                    remaining = deadline - Date.now();
+                }
+                await renew();
+            } catch (waitError) {
+                if (!signal.aborted) throw waitError;
+                throw new RatingsLoadError("Синхронизация остановлена.", { availableAt: error.availableAt });
+            }
+            backoff = Math.min(backoff * 2, MAX_BAD_REQUEST_DELAY_MS);
         }
-    };
-    let response = await request();
-    if (response.status >= 500) {
-        await delay(RETRY_DELAY_MS, signal);
-        response = await request();
     }
-    if (response.type === "opaqueredirect" || response.redirected) {
-        throw new RatingsLoadError("Кинопоиск перенаправил запрос. Проверь доступ к странице оценок.");
-    }
-    if (!response.ok) throw httpFailure(response);
-    if (ratingsPageNumber(response.url, profileId) !== ratingsPageNumber(url, profileId)) {
-        throw new RatingsLoadError(ERROR_TEXT["changed-list"], 0, true);
-    }
-    const template = document.createElement("template");
-    // Keep site markup inert. Only normalized text and numeric fields leave this fragment.
-    template.innerHTML = await response.text();
-    if (/captcha|капча|вы не робот|подтвердите, что вы человек/i.test(template.content.querySelector("title")?.textContent ?? "") ||
-        template.content.querySelector('form[action*="showcaptcha"], input[name="rep"], .CheckboxCaptcha')) {
-        throw new RatingsLoadError("Кинопоиск показал CAPTCHA. Загрузка приостановлена.");
-    }
-    const page = parseRatingsPage(template.content, response.url, profileId, new Date().toISOString());
-    if (!page) throw new RatingsLoadError(ERROR_TEXT["changed-list"], 0, true);
-    return page;
 }
 
 export async function synchronizeRatings(
@@ -105,21 +62,26 @@ export async function synchronizeRatings(
     profileId: string,
     signal: AbortSignal,
     report: (pages: number, works: number) => void,
-): Promise<CollectionSummary> {
+    reportRetry: (seconds: number, reason: string) => void,
+): Promise<CollectionSummary | null> {
     const started = await sendRequest({ ...target, type: "sync-start" });
     if (started.type !== "sync-start") throw failure(started);
+    if (!started.progress) return null;
     const { token } = started.progress;
     let { nextUrl, pages, works } = started.progress;
     try {
         for (;;) {
             signal.throwIfAborted();
             report(pages, works);
-            const page = await fetchPage(nextUrl, profileId, signal);
+            const page = await fetchPage(nextUrl, profileId, signal, reportRetry, async () => {
+                const renewed = await sendRequest({ ...target, type: "sync-renew", token });
+                if (renewed.type !== "sync-renew") throw failure(renewed);
+            });
             signal.throwIfAborted();
             const saved = await sendRequest({ ...target, type: "sync-page", token, url: nextUrl, ...page });
             if (saved.type !== "sync-page") throw failure(saved);
             if (saved.summary) return saved.summary;
-            if (!page.nextUrl) throw new RatingsLoadError(ERROR_TEXT["changed-list"], 0, true);
+            if (!page.nextUrl) throw new RatingsLoadError(ERROR_TEXT["changed-list"], { reset: true });
             nextUrl = page.nextUrl;
             pages++;
             works += page.entries.length;

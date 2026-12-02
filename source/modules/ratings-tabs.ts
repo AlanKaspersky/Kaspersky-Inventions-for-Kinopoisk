@@ -3,8 +3,10 @@ import { sendRequest } from "../core/messaging.ts";
 import type { PageTarget } from "../core/messaging.ts";
 import type { CollectionStats } from "../core/collection-stats.ts";
 import type { NativeTabs } from "./ratings-placement.ts";
+import { createActivityCalendar } from "./activity-calendar.ts";
+import { createCollectionCharts } from "./collection-charts.ts";
 
-function showStats(target: HTMLElement, stats: CollectionStats): void {
+function showStats(target: HTMLElement, stats: CollectionStats, period: string | undefined, onPeriod: (next: string) => void): void {
     if (!stats.count) {
         target.textContent = "Синхронизируй коллекцию, чтобы увидеть статистику оценок.";
         return;
@@ -25,13 +27,20 @@ function showStats(target: HTMLElement, stats: CollectionStats): void {
         item.append(name, number);
         list.append(item);
     }
-    target.replaceChildren(list);
+    const dated = stats.activity.reduce((total, day) => total + day.ratings.length, 0);
+    target.replaceChildren(list, createActivityCalendar(stats.activity, stats.count - dated, period, onPeriod),
+        ...createCollectionCharts(stats));
 }
 
-export function attachRatingsTabs(native: NativeTabs, getTarget: () => PageTarget | null): {
-    native: NativeTabs; close(): void; dispose(): void; refresh(): void;
+export function attachRatingsTabs(slot: HTMLElement, native: NativeTabs, getTarget: () => PageTarget | null): {
+    native: NativeTabs; isMounted(): boolean; close(): void; dispose(): void; refresh(): void;
 } {
     const { strip, all, online } = native;
+    const branches: HTMLElement[] = [];
+    for (let parent = strip.parentElement; parent; parent = parent.parentElement) {
+        branches.push(parent);
+        if (parent === slot) break;
+    }
     const tab = document.createElement("button");
     tab.type = "button";
     tab.dataset.cinemetricsStatsTab = "";
@@ -44,16 +53,17 @@ export function attachRatingsTabs(native: NativeTabs, getTarget: () => PageTarge
     details.id = "cinemetrics-collection-statistics";
     details.dataset.cinemetricsStats = "";
     details.setAttribute("aria-label", "Статистика коллекции");
-    details.setAttribute("aria-live", "polite");
     tab.setAttribute("aria-controls", details.id);
     const listeners = new AbortController();
     let revision = 0;
+    let period: string | undefined;
 
     const close = () => {
         revision++;
         details.hidden = true;
         tab.setAttribute("aria-expanded", "false");
         delete strip.dataset.cinemetricsStatisticsOpen;
+        for (const branch of branches) delete branch.dataset.cinemetricsStatisticsBranch;
     };
     const refresh = async () => {
         if (details.hidden) return;
@@ -67,7 +77,7 @@ export function attachRatingsTabs(native: NativeTabs, getTarget: () => PageTarge
         try {
             const result = await sendRequest({ ...target, type: "collection-stats" });
             if (requested !== revision) return;
-            if (result.type === "collection-stats") showStats(details, result.stats);
+            if (result.type === "collection-stats") showStats(details, result.stats, period, (next) => { period = next; });
             else if (result.type === "error") details.textContent = ERROR_TEXT[result.code];
             else throw new Error("Unexpected statistics response");
         } catch (error) {
@@ -84,6 +94,7 @@ export function attachRatingsTabs(native: NativeTabs, getTarget: () => PageTarge
         details.hidden = false;
         tab.setAttribute("aria-expanded", "true");
         strip.dataset.cinemetricsStatisticsOpen = "";
+        for (const branch of branches) branch.dataset.cinemetricsStatisticsBranch = "";
         void refresh();
     }, { signal: listeners.signal });
     all.addEventListener("click", close, { signal: listeners.signal });
@@ -94,6 +105,8 @@ export function attachRatingsTabs(native: NativeTabs, getTarget: () => PageTarge
     strip.after(details);
     return {
         native, close, refresh: () => void refresh(),
+        isMounted: () => strip.nextElementSibling === details && tab.parentElement === strip &&
+            branches.every((branch, index) => (index === 0 ? strip : branches[index - 1])?.parentElement === branch),
         dispose() {
             close();
             listeners.abort();

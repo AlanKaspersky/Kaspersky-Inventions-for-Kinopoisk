@@ -6,12 +6,23 @@ import { ProfileBindingConflictError } from "../core/settings.ts";
 import type { Settings } from "../core/settings.ts";
 import { KINOPOISK_ORIGIN, parseRatingsRoute } from "../core/ratings-route.ts";
 import { CollectionOperationError } from "../core/rating-sync.ts";
-import type { RatingSync } from "../core/rating-sync.ts";
+import type { CollectionSummary, RatingSync } from "../core/rating-sync.ts";
+import type { MetadataSync } from "../core/metadata-sync.ts";
 import type { Collections } from "../core/database/collections.ts";
 import { exportCollection, importCollection } from "../core/collection-file.ts";
 import { summarizeRatings } from "../core/collection-stats.ts";
 
 const INVALID_REQUEST = { type: "error", code: "invalid-request" } as const;
+
+async function collectionSummary(sync: RatingSync, metadata: MetadataSync, profileId: string): Promise<CollectionSummary> {
+    const [summary, state] = await Promise.all([sync.summary(profileId), metadata.read(profileId)]);
+    if (!state) return summary;
+    return {
+        ...summary,
+        canResume: summary.canResume || state.status === "running" || state.status === "paused",
+        metadata: { processed: state.processed, total: state.total, errors: state.errors },
+    };
+}
 
 export async function handleRequest(
     message: unknown,
@@ -19,6 +30,7 @@ export async function handleRequest(
     settings: Settings,
     sync: RatingSync,
     collections: Collections,
+    metadata: MetadataSync,
 ): Promise<Response> {
     if (sender.id !== chrome.runtime.id || !sender.url) return INVALID_REQUEST;
     const request = parseRequest(message);
@@ -35,41 +47,54 @@ export async function handleRequest(
                 if (await settings.isPanelVisible()) await settings.bindProfile(route.profile.value, request.profileId);
             }
             const observed = "observedProfileId" in request ? request.observedProfileId : undefined;
-            const profile = await resolvePageProfile(route.profile, settings, observed, request.type !== "sync-pause");
+            const profile = await resolvePageProfile(
+                route.profile, settings, observed, request.type !== "sync-pause" && request.type !== "metadata-pause",
+            );
             if (request.type === "page-profile" || request.type === "bind-page-profile") {
                 return {
                     type: "page-profile", profile,
-                    summary: profile.kind === "resolved" ? await sync.summary(profile.profileId) : null,
+                    summary: profile.kind === "resolved" ? await collectionSummary(sync, metadata, profile.profileId) : null,
                 };
             }
             if (profile.kind !== "resolved" || request.expectedProfileId !== profile.profileId) return INVALID_REQUEST;
             const { profileId } = profile;
             switch (request.type) {
-                case "sync-start":
-                    return { type: request.type, progress: await sync.begin(profileId) };
+                case "sync-start": {
+                    const state = await metadata.read(profileId);
+                    const resume = state?.status === "running" || state?.status === "paused";
+                    return { type: request.type, progress: resume ? null : await sync.begin(profileId, request.pageUrl) };
+                }
                 case "sync-page":
                     return {
                         type: request.type,
-                        summary: await sync.append(profileId, request.token, request.url, request.nextUrl, request.entries),
+                        summary: await sync.append(profileId, request.token, request.url, request.nextUrl, request.entries, request.range),
                     };
+                case "sync-renew":
+                    await sync.renew(profileId, request.token);
+                    return { type: request.type };
                 case "sync-pause":
-                    return {
-                        type: request.type,
-                        summary: await sync.pause(profileId, request.token, request.availableAt, request.reset),
-                    };
+                    await sync.pause(profileId, request.token, request.availableAt, request.reset);
+                    return { type: request.type, summary: await collectionSummary(sync, metadata, profileId) };
+                case "metadata-start":
+                    return { type: request.type, run: await metadata.begin(profileId) };
+                case "metadata-save":
+                    return { type: request.type, progress: await metadata.record(profileId, request.token, request.index, request.metadata) };
+                case "metadata-pause":
+                    await metadata.pause(profileId, request.token, request.availableAt);
+                    return { type: request.type, summary: await collectionSummary(sync, metadata, profileId) };
                 case "export-ratings": {
-                    const entries = await collections.listRatedWorks(profileId);
-                    if (!entries.length) return { type: "error", code: "empty-collection" };
+                    const entries = await collections.listRatedWorks(profileId, true);
                     return { type: request.type, json: exportCollection(profileId, entries) };
                 }
                 case "collection-stats":
-                    return { type: request.type, stats: summarizeRatings(await collections.listRatedWorks(profileId)) };
+                    return { type: request.type, stats: summarizeRatings(await collections.listRatedWorks(profileId, true)) };
                 case "import-ratings": {
                     const entries = importCollection(request.json, profileId);
                     if (!entries || entries === "wrong-profile") {
                         return { type: "error", code: entries === "wrong-profile" ? entries : "invalid-file" };
                     }
-                    return { type: request.type, ...await sync.import(profileId, entries) };
+                    const { added } = await sync.import(profileId, entries);
+                    return { type: request.type, added, summary: await collectionSummary(sync, metadata, profileId) };
                 }
             }
         }

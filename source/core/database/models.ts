@@ -40,6 +40,9 @@ export interface Person {
 
 export interface WorkMetadata {
   kinopoiskId: number;
+  title?: string | null;
+  originalTitle?: string | null;
+  year?: number | null;
   description: string | null;
   poster: string | null;
   genres: string[] | null;
@@ -54,6 +57,9 @@ export interface WorkMetadata {
   contentRating: string | null;
   numberOfEpisodes: number | null;
   numberOfSeasons?: number | null;
+  languages?: string[] | null;
+  productionCompanies?: string[] | null;
+  isFamilyFriendly?: boolean | null;
   fetchedAt: string | null;
   status: "pending" | "success" | "error" | "unavailable";
 }
