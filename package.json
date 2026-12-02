@@ -1,0 +1,23 @@
+{
+    "name": "Kinopoisk: Kaspersky's Inventions",
+    "version": "1.0.0",
+    "private": true,
+    "type": "module",
+    "engines": {
+        "node": ">=24"
+    },
+    "scripts": {
+        "typecheck": "tsc --noEmit",
+        "lint": "node tools/lint.ts",
+        "test": "node --test tools/tests/*.test.ts",
+        "build": "node tools/build.ts",
+        "test:browser": "npm run build && node --test tools/tests/browser/*.test.ts",
+        "check": "npm run typecheck && npm run lint && npm test && npm run build",
+        "release": "npm run check && node --test tools/tests/browser/*.test.ts && node tools/release.ts"
+    },
+    "devDependencies": {
+        "@types/node": "24.19.2",
+        "esbuild": "0.28.2",
+        "typescript": "5.9.3"
+    }
+}

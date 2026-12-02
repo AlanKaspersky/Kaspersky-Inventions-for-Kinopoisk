@@ -1,0 +1,58 @@
+:root {
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #252525;
+  background: #f7f7f7;
+  accent-color: #ff6500;
+}
+
+main {
+  max-width: 620px;
+  margin: 48px auto;
+  padding: 0 20px;
+}
+
+h1 {
+  margin-bottom: 4px;
+}
+
+.about {
+  margin: 0 0 24px;
+  color: #555;
+}
+
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 20px;
+  border: 1px solid #ddd;
+  border-radius: 12px;
+  background: #fff;
+}
+
+h2 {
+  font-size: 18px;
+}
+
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+button {
+  font: inherit;
+  padding: 4px 10px;
+  border: 1px solid #bbb;
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+}

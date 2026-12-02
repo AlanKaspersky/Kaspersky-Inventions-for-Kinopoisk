@@ -1,0 +1,65 @@
+[data-cinemetrics-tab-strip] {
+    box-sizing: border-box;
+    padding: 14px 18px 18px;
+    border: 1px solid #e8e8e8;
+    border-top: 0;
+    border-radius: 0 0 14px 14px;
+    background: #fff;
+    position: relative;
+    flex-wrap: wrap;
+    row-gap: 8px;
+}
+
+[data-cinemetrics-tab-strip]::before {
+    position: absolute;
+    top: 0;
+    inset-inline: 18px;
+    height: 1px;
+    background: #ededed;
+    content: "";
+}
+
+[data-cinemetrics-stats-tab] {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 2px;
+    margin-inline-start: clamp(14px, 2.4vw, 35px);
+    padding: 0 0 7px;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    background: transparent;
+    color: #646464;
+    cursor: pointer;
+    white-space: nowrap;
+    font: 600 24px/30px "Graphik Kinopoisk LC Web", Tahoma, Arial, Verdana, sans-serif;
+    letter-spacing: -0.2px;
+}
+
+[data-cinemetrics-stats-tab] small { font-size: 13px; line-height: 16px; font-weight: 400; letter-spacing: normal; }
+[data-cinemetrics-stats-tab]:hover, [data-cinemetrics-stats-tab][aria-expanded="true"] { color: #141414; }
+[data-cinemetrics-stats-tab][aria-expanded="true"] { border-color: #f50; }
+[data-cinemetrics-stats-tab]:focus-visible { outline: 2px solid #a0430d; outline-offset: 3px; }
+
+[data-cinemetrics-statistics-open] > a:where(:not(:hover):not(:focus)) {
+    border-color: transparent;
+}
+
+[data-cinemetrics-stats] {
+    padding: 18px;
+    background: #f6f6f6;
+    border-radius: 12px;
+    font: 14px/1.45 "Graphik Kinopoisk LC Web", Tahoma, Arial, Verdana, sans-serif;
+}
+
+[data-cinemetrics-stats] dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px 30px;
+    margin: 0;
+}
+
+[data-cinemetrics-stats] dt { color: #636363; }
+[data-cinemetrics-stats] dd { margin: 3px 0 0; font-size: 20px; font-weight: 600; }
+[data-cinemetrics-stats][hidden] { display: none; }
