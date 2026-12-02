@@ -8,6 +8,13 @@ export interface Work {
   title: string;
   originalTitle: string | null;
   year: number | null;
+  listFacts?: WorkListFacts;
+}
+
+export interface WorkListFacts {
+  kinopoiskRating: number | null;
+  ratingCount: number | null;
+  durationMinutes: number | null;
 }
 
 export interface UserRating {
@@ -23,6 +30,7 @@ export interface UserRating {
 export interface RatedWork {
   work: Work;
   rating: Omit<UserRating, "profileId">;
+  metadata?: WorkMetadata;
 }
 
 export interface Person {
@@ -45,6 +53,7 @@ export interface WorkMetadata {
   duration: { minutes: number; scope: "work" | "episode" | "unknown" } | null;
   contentRating: string | null;
   numberOfEpisodes: number | null;
+  numberOfSeasons?: number | null;
   fetchedAt: string | null;
   status: "pending" | "success" | "error" | "unavailable";
 }

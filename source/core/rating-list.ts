@@ -1,9 +1,10 @@
 import { KINOPOISK_ORIGIN, parseRatingsRoute } from "./ratings-route.ts";
 import { isWorkId } from "./validation.ts";
 import type { RatedWork } from "./database/models.ts";
+import { readListFacts } from "./work-metadata.ts";
 
 export function firstRatingsUrl(profileId: string): string {
-    return `${KINOPOISK_ORIGIN}/user/${profileId}/votes/list/ord/date/vs/vote/`;
+    return `${KINOPOISK_ORIGIN}/user/${profileId}/votes/list/ord/date/vs/vote/perpage/200/`;
 }
 
 export function ratingsPageNumber(input: string, profileId: string): number | null {
@@ -92,10 +93,17 @@ export function parseRatingsPage(doc: ParentNode, url: string, profileId: string
         const ratedAtRaw = text(item, ".date");
         const position = Number(text(item, ".num"));
         const suffix = /\s+\((?:(?:мини-)?сериал,\s*|ТВ,\s*|видео,\s*)?(\d{4})(?:[–-][^)]*)?\)$/i.exec(title);
+        const details = Array.from(item.querySelectorAll(".rating .text-grey"), (node) => node.textContent?.trim() ?? "");
+        const listFacts = readListFacts({
+            kinopoiskRating: text(item, ".rating b")?.replace(",", "."),
+            ratingCount: details.find((detail) => /^\(\s*\d/.test(detail))?.replace(/\D/g, ""),
+            durationMinutes: details.find((detail) => /\d+\s*мин\./i.test(detail))?.match(/\d+/)?.[0],
+        });
         entries.push({
             work: {
                 kinopoiskId: id, type, title: suffix ? title.slice(0, suffix.index) : title,
                 originalTitle: text(item, ".nameEng"), year: suffix ? Number(suffix[1]) : null,
+                ...(listFacts ? { listFacts } : {}),
             },
             rating: {
                 kinopoiskId: id, userRating: rating, ratedAt: localDate(ratedAtRaw), ratedAtRaw,
