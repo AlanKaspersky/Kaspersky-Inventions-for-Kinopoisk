@@ -12,6 +12,7 @@ import { attachRatingsTabs } from "./ratings-tabs.ts";
 import { synchronizeRatings } from "./ratings-loader.ts";
 import { synchronizeMetadata } from "./metadata-loader.ts";
 import { RatingsLoadError } from "./kinopoisk-loader.ts";
+import { downloadBlob } from "./download.ts";
 
 type ResolvedState = Extract<PanelState, { kind: "resolved" }>;
 
@@ -155,17 +156,6 @@ async function bindProfile(current: Page, profileId: string): Promise<void> {
     }
 }
 
-function download(json: string, profileId: string): void {
-    const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `cinemetrics-ratings-${profileId}.json`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 3000);
-}
-
 async function exportSnapshot(current: Page): Promise<void> {
     const state = current.state;
     if (current !== page || state?.kind !== "resolved") return;
@@ -174,7 +164,7 @@ async function exportSnapshot(current: Page): Promise<void> {
         if (result.type === "error") throw new RatingsLoadError(ERROR_TEXT[result.code]);
         if (result.type !== "export-ratings") throw new Error("Unexpected export result");
         if (current !== page) return;
-        download(result.json, state.profileId);
+        downloadBlob(new Blob([result.json], { type: "application/json" }), `cinemetrics-ratings-${state.profileId}.json`);
         if (!current.task && current.state?.kind === "resolved") {
             updateCollection(current, current.state, { phase: "done", text: "Файл оценок подготовлен." });
         }

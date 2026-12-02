@@ -11,6 +11,7 @@ import type { MetadataSync } from "../core/metadata-sync.ts";
 import type { Collections } from "../core/database/collections.ts";
 import { exportCollection, importCollection } from "../core/collection-file.ts";
 import { summarizeRatings } from "../core/collection-stats.ts";
+import { collectionWorks } from "../core/collection-filter.ts";
 
 const INVALID_REQUEST = { type: "error", code: "invalid-request" } as const;
 
@@ -88,6 +89,8 @@ export async function handleRequest(
                 }
                 case "collection-stats":
                     return { type: request.type, stats: summarizeRatings(await collections.listRatedWorks(profileId, true)) };
+                case "collection-works":
+                    return { type: request.type, works: collectionWorks(await collections.listRatedWorks(profileId, true)) };
                 case "import-ratings": {
                     const entries = importCollection(request.json, profileId);
                     if (!entries || entries === "wrong-profile") {

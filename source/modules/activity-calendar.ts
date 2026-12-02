@@ -1,5 +1,6 @@
 import { calendarDays } from "../core/rating-activity.ts";
 import type { ActivityDay, ActivityRating } from "../core/rating-activity.ts";
+import { resizeSection, scrollToSection } from "./section-motion.ts";
 
 const months = ["Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"];
 const weekdays = ["Пн", "Ср", "Пт", "Вс"];
@@ -148,6 +149,8 @@ export function createActivityCalendar(
     const detail = node("section", "cm-activity-detail");
     detail.setAttribute("aria-live", "polite");
     const charts = node("div", "cm-activity-charts");
+    const collapse = node("button", "cm-analysis-pill cm-activity-collapse", "Свернуть все годы");
+    collapse.type = "button";
     const legend = node("div", "cm-activity-legend");
     legend.append(node("span", "", "Оценок за день"));
     for (const [level, label] of ["0", "1", "2", "3–4", "5+"].entries()) {
@@ -160,7 +163,7 @@ export function createActivityCalendar(
     const notes = node("p", "cm-activity-muted");
     notes.textContent = "Контуром отмечены дни вне периода известных дат." +
         (missingDates ? ` Без даты выставления — ${ratingCount(missingDates)}.` : "");
-    calendar.append(controls, summary, detail, charts, legend, notes);
+    calendar.append(controls, summary, detail, charts, legend, notes, collapse);
 
     const byDate = new Map(activity.map(({ date, ratings }) => [date, ratings]));
     let selected: HTMLButtonElement | undefined;
@@ -168,12 +171,13 @@ export function createActivityCalendar(
         selected?.setAttribute("aria-pressed", "false");
         selected = button;
         selected.setAttribute("aria-pressed", "true");
-        renderDay(detail, date, byDate.get(date) ?? []);
-        if (detail.getBoundingClientRect().bottom < 0 && period.value === "all") detail.scrollIntoView({ block: "nearest" });
+        resizeSection(detail, () => renderDay(detail, date, byDate.get(date) ?? []));
+        if (detail.getBoundingClientRect().bottom < 0 && period.value === "all") scrollToSection(detail);
     };
     const render = () => {
         selected = undefined;
         const view = period.value;
+        collapse.hidden = view !== "all";
         const entries = view === "all" ? activity : activity.filter(({ date }) => Number(date.slice(0, 4)) === Number(view));
         const total = entries.reduce((sum, day) => sum + day.ratings.length, 0);
         const peak = entries.reduce<ActivityDay | undefined>((best, day) =>
@@ -194,9 +198,18 @@ export function createActivityCalendar(
         const displayYears = view === "all" ? years : [Number(view)];
         charts.replaceChildren(...displayYears.map((year) => yearChart(year, byDate, activity[0]?.date, activity.at(-1)?.date, showDay)));
     };
-    period.addEventListener("change", () => {
+    let singleYear = period.value === "all" ? String(currentYear) : period.value;
+    const changePeriod = () => {
+        if (period.value !== "all") singleYear = period.value;
         onPeriod(period.value);
-        render();
+        resizeSection(calendar, render);
+    };
+    period.addEventListener("change", changePeriod);
+    collapse.addEventListener("click", () => {
+        period.value = singleYear;
+        period.focus({ preventScroll: true });
+        scrollToSection(calendar);
+        changePeriod();
     });
     render();
     return calendar;

@@ -6,6 +6,7 @@ import { MAX_IMPORT_BYTES, readRatingEntries } from "./collection-file.ts";
 import type { RatedWork } from "./database/models.ts";
 import type { CollectionSummary, SyncProgress } from "./rating-sync.ts";
 import type { CollectionStats } from "./collection-stats.ts";
+import type { CollectionWork } from "./collection-filter.ts";
 import type { CollectionAnalytics } from "./collection-analytics.ts";
 import { AGE_LIMITS, FILM_MINUTE_LIMITS, GENRE_MATRIX_LIMIT } from "./collection-details.ts";
 import type { CollectionDetails } from "./collection-details.ts";
@@ -22,7 +23,7 @@ export interface PageTarget {
 }
 
 export type Request =
-    | (PageTarget & { type: "page-profile" | "sync-start" | "export-ratings" | "collection-stats" | "metadata-start" })
+    | (PageTarget & { type: "page-profile" | "sync-start" | "export-ratings" | "collection-stats" | "collection-works" | "metadata-start" })
     | { type: "bind-page-profile"; pageUrl: string; profileId: string }
     | (PageTarget & { type: "sync-page"; token: string; url: string; nextUrl: string | null; entries: RatedWork[]; range: RatingRange | null })
     | (PageTarget & { type: "sync-renew"; token: string })
@@ -59,6 +60,7 @@ export type Response =
     | { type: "metadata-pause"; summary: CollectionSummary }
     | { type: "export-ratings"; json: string }
     | { type: "collection-stats"; stats: CollectionStats }
+    | { type: "collection-works"; works: CollectionWork[] }
     | { type: "import-ratings"; added: number; summary: CollectionSummary }
     | { type: "error"; code: ErrorCode };
 
@@ -89,7 +91,8 @@ export function parseRequest(value: unknown): Request | null {
         case "sync-start":
         case "metadata-start":
         case "export-ratings":
-        case "collection-stats": {
+        case "collection-stats":
+        case "collection-works": {
             const target = pageTarget(value);
             return target ? { ...target, type: value.type } : null;
         }
@@ -185,6 +188,16 @@ function isNamedStats(value: Record<string, unknown>): boolean {
     return typeof value.name === "string" && isCount(value.count) && value.count > 0 && isAverage(value.average);
 }
 
+function isCollectionWork(value: unknown): value is CollectionWork {
+    return isRecord(value) && isScoredWork(value) && (value.ratedAt === null ||
+        (typeof value.ratedAt === "string" && isLocalRatingDate(value.ratedAt))) &&
+        Array.isArray(value.genres) && value.genres.every((genre: unknown) => typeof genre === "string");
+}
+
+function isCorrelation(value: unknown): boolean {
+    return value === null || (typeof value === "number" && Math.abs(value) <= 1);
+}
+
 function isPeopleStats(value: unknown): boolean {
     return Array.isArray(value) && value.every((person: unknown) => isRecord(person) && isNamedStats(person) &&
         (person.kinopoiskPersonId === null || (typeof person.kinopoiskPersonId === "number" && isWorkId(person.kinopoiskPersonId))));
@@ -194,6 +207,7 @@ function isAudienceStats(value: unknown): boolean {
     return isRecord(value) && isCount(value.count) && value.count > 0 && isCount(value.above) &&
         isCount(value.below) && isCount(value.equal) && value.above + value.below + value.equal === value.count &&
         isAverage(value.personalAverage) && isAverage(value.audienceAverage) &&
+        isCorrelation(value.pearson) && isCorrelation(value.spearman) &&
         typeof value.difference === "number" && Math.abs(value.difference) <= 10 && Array.isArray(value.extremes) &&
         value.extremes.every((entry: unknown) => isRecord(entry) && isScoredWork(entry) && isAverage(entry.audience) &&
             typeof entry.delta === "number" && Math.abs(entry.delta) <= 10);
@@ -236,6 +250,8 @@ function isCollectionDetails(value: unknown): value is CollectionDetails {
 
 function isAnalytics(value: unknown): value is CollectionAnalytics {
     return isRecord(value) && (value.median === null || isAverage(value.median)) &&
+        isCount(value.countryCoverage) && Array.isArray(value.countries) && value.countries.every((country: unknown) =>
+            isRecord(country) && isNamedStats(country) && isCount(country.count) && isCount(country.high) && country.high <= country.count) &&
         Array.isArray(value.scores) && value.scores.length === 10 && value.scores.every((bucket: unknown, index: number) =>
             isRecord(bucket) && bucket.score === index + 1 && Array.isArray(bucket.works) && bucket.works.every(isScoredWork)) &&
         Array.isArray(value.genres) && value.genres.every((genre: unknown) => isRecord(genre) && isNamedStats(genre) &&
@@ -302,6 +318,9 @@ export async function sendRequest(request: Request): Promise<Response> {
         if (value.type === "metadata-pause" && isSummary(value.summary)) return { type: value.type, summary: value.summary };
         if (value.type === "export-ratings" && typeof value.json === "string") return { type: value.type, json: value.json };
         if (value.type === "collection-stats" && isStats(value.stats)) return { type: value.type, stats: value.stats };
+        if (value.type === "collection-works" && Array.isArray(value.works) && value.works.every(isCollectionWork)) {
+            return { type: value.type, works: value.works };
+        }
         if (value.type === "import-ratings" && isCount(value.added) && isSummary(value.summary)) {
             return { type: value.type, added: value.added, summary: value.summary };
         }

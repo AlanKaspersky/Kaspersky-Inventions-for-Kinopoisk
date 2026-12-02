@@ -1,10 +1,12 @@
-import type { AnnualStats, AudienceStats, GenreStats, PersonStats, ScoredWork, ScoreBucket } from "../core/collection-analytics.ts";
+import type { AnnualStats, AudienceStats, CountryStats, GenreStats, PersonStats, ScoredWork, ScoreBucket } from "../core/collection-analytics.ts";
 import type { CollectionStats } from "../core/collection-stats.ts";
 import { workUrl } from "../core/work-metadata.ts";
 import { card, column, columns, decimal, fixed, horizontalBar, integer, metrics, node, percent, ratingCount, svg } from "./collection-chart-elements.ts";
 import { createCollectionDetailCharts } from "./collection-detail-charts.ts";
+import { hideSection, resizeSection, scrollToSection } from "./section-motion.ts";
 
 const signed = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: "exceptZero" });
+const coefficient = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 const RESULTS_PAGE_SIZE = 40;
 
 function workTitle(work: ScoredWork): HTMLElement {
@@ -16,33 +18,58 @@ function workTitle(work: ScoredWork): HTMLElement {
     return title;
 }
 
-function showResults(target: HTMLElement, label: string, works: readonly ScoredWork[]): void {
-    const summary = node("h4", "", `${label} · ${integer.format(works.length)}`);
-    summary.setAttribute("role", "status");
-    target.hidden = false;
-    target.replaceChildren(summary);
-    if (!works.length) {
-        target.append(node("p", "cm-analysis-muted", "В этой группе нет произведений."));
-        return;
-    }
-    const sorted = [...works].sort((a, b) => a.title.localeCompare(b.title, "ru-RU") || a.kinopoiskId - b.kinopoiskId);
-    const list = node("ul", "cm-analysis-list");
-    const more = node("button", "cm-analysis-pill", "Показать ещё");
-    more.type = "button";
-    let offset = 0;
-    const append = () => {
-        const items = sorted.slice(offset, offset + RESULTS_PAGE_SIZE);
-        for (const work of items) {
-            const row = node("li");
-            row.append(workTitle(work), node("strong", "", `${work.score}/10`));
-            list.append(row);
-        }
-        offset += items.length;
-        more.hidden = offset >= sorted.length;
+function resultDisclosure(panel: HTMLElement, onClose: () => void) {
+    const element = node("div");
+    const content = node("div", "cm-analysis-results");
+    element.append(content);
+    element.hidden = true;
+    const collapse = node("button", "cm-analysis-pill", "Свернуть список");
+    collapse.type = "button";
+    collapse.addEventListener("click", onClose);
+    return {
+        element,
+        close(activate?: HTMLButtonElement) {
+            if (activate) {
+                activate.focus({ preventScroll: true });
+                scrollToSection(panel);
+            }
+            hideSection(element);
+        },
+        show(label: string, works: readonly ScoredWork[]) {
+            resizeSection(element, () => {
+                element.hidden = false;
+                element.inert = false;
+                const summary = node("h4", "", `${label} · ${integer.format(works.length)}`);
+                summary.setAttribute("role", "status");
+                const actions = node("div", "cm-analysis-controls");
+                actions.append(collapse);
+                content.replaceChildren(summary);
+                if (!works.length) {
+                    content.append(node("p", "cm-analysis-muted", "В этой группе нет произведений."), actions);
+                    return;
+                }
+                const sorted = [...works].sort((a, b) => a.title.localeCompare(b.title, "ru-RU") || a.kinopoiskId - b.kinopoiskId);
+                const list = node("ul", "cm-analysis-list");
+                const more = node("button", "cm-analysis-pill", "Показать ещё");
+                more.type = "button";
+                let offset = 0;
+                const append = () => {
+                    const items = sorted.slice(offset, offset + RESULTS_PAGE_SIZE);
+                    for (const work of items) {
+                        const row = node("li");
+                        row.append(workTitle(work), node("strong", "", `${work.score}/10`));
+                        list.append(row);
+                    }
+                    offset += items.length;
+                    more.hidden = offset >= sorted.length;
+                };
+                more.addEventListener("click", () => resizeSection(element, append));
+                actions.prepend(more);
+                content.append(list, actions);
+                append();
+            });
+        },
     };
-    more.addEventListener("click", append);
-    target.append(list, more);
-    append();
 }
 
 function distribution(stats: CollectionStats): HTMLElement {
@@ -55,9 +82,13 @@ function distribution(stats: CollectionStats): HTMLElement {
     ]));
     const max = Math.max(1, ...scores.map(({ works }) => works.length));
     const { wrapper, chart } = columns(scores.length, "Личные оценки от 1 до 10");
-    const results = node("div", "cm-analysis-results");
-    results.hidden = true;
     let selected: HTMLButtonElement | undefined;
+    const collapseResults = () => {
+        selected?.setAttribute("aria-pressed", "false");
+        results.close(selected);
+        selected = undefined;
+    };
+    const results = resultDisclosure(panel, collapseResults);
     for (const { score, works } of scores) {
         const mark = node("button");
         mark.type = "button";
@@ -67,19 +98,18 @@ function distribution(stats: CollectionStats): HTMLElement {
         mark.setAttribute("aria-label", mark.title);
         column(mark, String(score), works.length, max, 0.25 + 0.75 * (score - 1) / 9);
         mark.addEventListener("click", () => {
-            selected?.setAttribute("aria-pressed", "false");
             if (selected === mark) {
-                selected = undefined;
-                results.hidden = true;
+                collapseResults();
                 return;
             }
+            selected?.setAttribute("aria-pressed", "false");
             selected = mark;
             mark.setAttribute("aria-pressed", "true");
-            showResults(results, `Оценка ${score}/10`, works);
+            results.show(`Оценка ${score}/10`, works);
         });
         chart.append(mark);
     }
-    panel.append(wrapper, node("p", "cm-analysis-muted", "Нажми на столбец, чтобы открыть произведения с этой оценкой."), results);
+    panel.append(wrapper, node("p", "cm-analysis-muted", "Нажми на столбец, чтобы открыть произведения с этой оценкой."), results.element);
     return panel;
 }
 
@@ -99,12 +129,17 @@ function genrePreferences(genres: readonly GenreStats[], buckets: readonly Score
     countButton.type = averageButton.type = "button";
     controls.append(countButton, averageButton);
     const ranked = node("div", "cm-analysis-genres");
-    const results = node("div", "cm-analysis-results");
     let selected: HTMLButtonElement | undefined;
+    const collapseResults = () => {
+        selected?.setAttribute("aria-pressed", "false");
+        results.close(selected);
+        selected = undefined;
+    };
+    const results = resultDisclosure(panel, collapseResults);
     const render = (byAverage: boolean) => {
         countButton.setAttribute("aria-pressed", String(!byAverage));
         averageButton.setAttribute("aria-pressed", String(byAverage));
-        results.hidden = true;
+        results.close();
         selected = undefined;
         const order = [...genres].sort((a, b) => (byAverage ? b.average - a.average : 0) ||
             b.count - a.count || a.name.localeCompare(b.name, "ru-RU"));
@@ -118,15 +153,14 @@ function genrePreferences(genres: readonly GenreStats[], buckets: readonly Score
             if (byAverage) value.append(node("small", "cm-analysis-muted", ` · ${ratingCount(count)}`));
             horizontalBar(row, label, value, (byAverage ? average : count) / max);
             row.addEventListener("click", () => {
-                selected?.setAttribute("aria-pressed", "false");
                 if (selected === row) {
-                    selected = undefined;
-                    results.hidden = true;
+                    collapseResults();
                     return;
                 }
+                selected?.setAttribute("aria-pressed", "false");
                 selected = row;
                 row.setAttribute("aria-pressed", "true");
-                showResults(results, label, workIds.flatMap((id) => works.get(id) ?? []));
+                results.show(label, workIds.flatMap((id) => works.get(id) ?? []));
             });
             return row;
         }));
@@ -134,11 +168,60 @@ function genrePreferences(genres: readonly GenreStats[], buckets: readonly Score
     countButton.addEventListener("click", () => render(false));
     averageButton.addEventListener("click", () => render(true));
     render(false);
-    panel.append(controls, ranked, results);
+    panel.append(controls, ranked, results.element);
     const withGenre = new Set(genres.flatMap(({ workIds }) => workIds)).size;
     if (withGenre < works.size) {
         panel.append(node("p", "cm-analysis-muted", `Жанры известны для ${integer.format(withGenre)} из ${integer.format(works.size)} произведений.`));
     }
+    return panel;
+}
+
+function productionCountries(countries: readonly CountryStats[], known: number, total: number): HTMLElement {
+    const panel = card("Страны производства", "countries");
+    if (!countries.length) {
+        panel.append(node("p", "cm-analysis-muted", "В локальной базе пока нет данных о странах производства."));
+        return panel;
+    }
+    const controls = node("div", "cm-analysis-controls");
+    controls.setAttribute("role", "group");
+    controls.setAttribute("aria-label", "Сортировка стран");
+    const byCount = node("button", "cm-analysis-pill", "Количество");
+    const byAverage = node("button", "cm-analysis-pill", "Средняя оценка");
+    byCount.type = byAverage.type = "button";
+    controls.append(byCount, byAverage);
+    const chart = node("div", "cm-analysis-stat-bars");
+    const more = node("button", "cm-analysis-pill cm-analysis-show-all", "Показать все страны");
+    more.type = "button";
+    more.hidden = countries.length <= 10;
+    let averageMode = false;
+    let expanded = false;
+    const render = () => {
+        byCount.setAttribute("aria-pressed", String(!averageMode));
+        byAverage.setAttribute("aria-pressed", String(averageMode));
+        more.setAttribute("aria-expanded", String(expanded));
+        more.textContent = expanded ? "Свернуть список" : "Показать все страны";
+        const order = [...countries].sort((a, b) => (averageMode ? b.average - a.average : 0) ||
+            b.count - a.count || a.name.localeCompare(b.name, "ru-RU"));
+        const max = averageMode ? 10 : order[0]?.count ?? 1;
+        chart.replaceChildren(...order.slice(0, expanded ? order.length : 10).map(({ name, count, high, average }) => {
+            const value = node("strong", "", averageMode ? fixed.format(average) : integer.format(count));
+            const caption = averageMode ? ratingCount(count) : `${percent.format(count / total)} коллекции`;
+            value.append(node("small", "cm-analysis-muted", ` · ${caption}`));
+            const row = horizontalBar(node("div", "cm-analysis-stat-bar"), name, value, (averageMode ? average : count) / max);
+            row.title = `Оценки 8–10 · ${percent.format(high / count)}`;
+            return row;
+        }));
+    };
+    byCount.addEventListener("click", () => { averageMode = false; render(); });
+    byAverage.addEventListener("click", () => { averageMode = true; render(); });
+    more.addEventListener("click", () => {
+        expanded = !expanded;
+        if (!expanded) scrollToSection(panel);
+        resizeSection(chart, render);
+    });
+    render();
+    panel.append(controls, chart, more, node("p", "cm-analysis-muted",
+        `Страны известны для ${integer.format(known)} из ${integer.format(total)} произведений. Совместное производство учитывается в каждой указанной стране.`));
     return panel;
 }
 
@@ -239,6 +322,14 @@ function audienceComparison(stats: AudienceStats | null, count: number): HTMLEle
         if (key !== "equal" || total) legend.append(node("li", "", `${label} — ${integer.format(total)}`));
     }
     panel.append(bar, legend, node("p", "cm-analysis-muted", `Сопоставлено ${integer.format(stats.count)} из ${integer.format(count)} оценок.`));
+    const correlations = metrics([
+        ["Пирсон", stats.pearson === null ? "—" : coefficient.format(stats.pearson)],
+        ["Спирмен", stats.spearman === null ? "—" : coefficient.format(stats.spearman)],
+    ]);
+    correlations.classList.add("cm-analysis-correlations");
+    panel.append(correlations, node("p", "cm-analysis-muted", stats.pearson === null || stats.spearman === null
+        ? "Для расчёта корреляции нужны минимум три пары и разброс в обоих наборах оценок."
+        : "Пирсон показывает линейную связь, Спирмен — согласованность порядка оценок."));
     if (stats.extremes.length) {
         const list = node("ul", "cm-analysis-list cm-analysis-extremes");
         for (const entry of stats.extremes) {
@@ -294,8 +385,9 @@ function topPeople(title: string, role: "directors" | "actors", people: readonly
 }
 
 export function createCollectionCharts(stats: CollectionStats): HTMLElement[] {
-    const { genres, scores, annual, audience, directors, actors } = stats.analytics;
-    return [distribution(stats), genrePreferences(genres, scores), averageTrend(annual), collectionGrowth(annual, stats.count),
+    const { genres, countries, countryCoverage, scores, annual, audience, directors, actors } = stats.analytics;
+    return [distribution(stats), genrePreferences(genres, scores), productionCountries(countries, countryCoverage, stats.count),
+        averageTrend(annual), collectionGrowth(annual, stats.count),
         audienceComparison(audience, stats.count), topPeople("Топ режиссёров", "directors", directors, 5),
         topPeople("Топ актёров", "actors", actors, 10), ...createCollectionDetailCharts(stats)];
 }

@@ -9,7 +9,7 @@ const windows = process.platform === "win32";
 const root = await realpath(fileURLToPath(new URL("../", import.meta.url)));
 const { version, files } = await readRuntimePackage(root);
 const releases = join(root, "release");
-const filename = `Cinemetrics-${version}.zip`;
+const filename = `Kinopoisk Kaspersky's Inventions-${version}.zip`;
 const destination = join(releases, filename);
 
 function runArchiveTool(command: string, args: string[], cwd = root): Buffer {
@@ -32,7 +32,7 @@ function archiveMatches(path: string): boolean {
 }
 
 await mkdir(releases, { recursive: true });
-if (await realpath(releases) !== releases) throw new Error("Release directory must be directly inside the project");
+if ((await realpath(releases)) !== releases) throw new Error("Release directory must be directly inside the project");
 const scratch = await mkdtemp(join(releases, ".stage-"));
 try {
     const extension = join(scratch, "extension");
@@ -49,7 +49,9 @@ try {
     } catch (error) {
         if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
         if (!archiveMatches(destination)) {
-            throw new Error(`Release ${version} already exists with different contents. Update the version in manifest.json.`);
+            throw new Error(
+                `Release ${version} already exists with different contents. Update the version in manifest.json.`,
+            );
         }
         console.log(`Verified existing ${relative(root, destination)}`);
     }

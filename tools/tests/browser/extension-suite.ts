@@ -5,11 +5,9 @@ interface Debuggee {
     tabId: number;
 }
 interface TestBrowser {
-    runtime: {
-        getURL(path: string): string;
-    };
     tabs: {
         create(options: { url: string; active: boolean }): Promise<{ id?: number }>;
+        query(options: { active: boolean; currentWindow: boolean }): Promise<Array<{ id?: number }>>;
         remove(tabId: number): Promise<void>;
     };
     debugger: {
@@ -35,7 +33,9 @@ const fixture = `<!doctype html><meta charset="utf-8">
 [class^="styles_sidebarSlot__"] { grid-area: sidebar; }
 [class^="styles_contentSlot__"] { grid-area: main; }
 .fixture-tabs { display: flex; align-items: flex-start; }
-.fixture-tabs a { margin-right: 22px; display: flex; flex-direction: column; }
+.fixture-tabs a { margin-right: 22px; display: flex; flex-direction: column; border-bottom: 3px solid transparent; color: #646464; }
+.fixture-tabs a:is(.fixture-current, :hover) { border-bottom-color: #f50; }
+.fixture-tabs a:is(.fixture-current, :hover) > span { color: #141414; }
 </style>
 <div class="styles_mainContainer__KZs1G" id="fixture-grid">
   <div class="styles_topbarSlot__test"><h1 id="site-page">Ratings fixture</h1>
@@ -49,7 +49,7 @@ const fixture = `<!doctype html><meta charset="utf-8">
       <div class="styles_root__fixture">
       <div class="fixture-tabs">
         <a data-test-id="next-link" href="/user/41/movies/voted-watched/?ss_subscription=ANY"><span>Online</span><span class="styles_subtitle__test">1</span></a>
-        <a data-test-id="next-link" href="/user/41/movies/voted-watched/"><span>All</span><span class="styles_subtitle__test">2 (2 watched)</span></a>
+        <a class="fixture-current" data-test-id="next-link" href="/user/41/movies/voted-watched/"><span>All</span><span class="styles_subtitle__test">2 (2 watched)</span></a>
         <div id="fixture-sort"><button type="button" aria-label="Sort">Order</button></div>
       </div>
       <div id="fixture-posters" class="styles_root__MRRpX">Native collection</div>
@@ -78,11 +78,12 @@ const nextList = `<div class="pagesFromTo">2 &#1080;&#1079; 2</div>
     <div class="rateNow" vote="9"></div><div class="date">01.12.${previousYear}, 12:54</div></div>`;
 const filmMetadata = `<script type="application/ld+json">{"@graph":[
     {"@type":"Movie","url":"/film/999/","genre":"Unrelated"},
-    {"@type":"Movie","url":"/film/1101/","description":"Example","genre":["Drama"],"duration":"PT1H45M",
+    {"@type":"Movie","url":"/film/1101/","description":"Example","genre":["Drama"],"duration":"P1DT1H45M",
+    "countryOfOrigin":["France","USA","Canada","Denmark","Finland","Germany","Ireland","Italy","Japan","Norway","Spain","Sweden"],
     "actor":{"name":"Test Actor","url":"/name/123/"},"director":{"name":"Test Director","url":"/name/456/"},
     "aggregateRating":{"ratingValue":8.3,"ratingCount":23456},"video":{"contentUrl":"https://example.net/private"}}]}</script>`;
 const seriesMetadata = `<script type="application/ld+json">{"@type":"TVSeries","url":"/series/1102/","timeRequired":"PT48M",
-    "numberOfSeasons":2,"numberOfEpisodes":12,"genre":"Comedy","aggregateRating":{"ratingValue":8}}</script>`;
+    "numberOfSeasons":2,"numberOfEpisodes":12,"genre":"Comedy","countryOfOrigin":"USA","aggregateRating":{"ratingValue":8}}</script>`;
 
 function buttons(...labels: string[]): string {
     return `Array.from(${panel}.shadowRoot.querySelectorAll('button')).filter(button => ${JSON.stringify(labels)}.includes(button.textContent))`;
@@ -116,6 +117,14 @@ class FixtureTab {
             `Browser script failed: ${expression}`,
         );
         return message.result.value;
+    }
+
+    async nodeId(expression: string): Promise<number> {
+        const element = await this.send("Runtime.evaluate", { expression });
+        assert(isRecord(element) && isRecord(element.result) && typeof element.result.objectId === "string", expression);
+        const node = await this.send("DOM.requestNode", { objectId: element.result.objectId });
+        assert(isRecord(node) && typeof node.nodeId === "number" && node.nodeId > 0, `Missing node ID for ${expression}`);
+        return node.nodeId;
     }
 
     async waitFor(expression: string, description: string, timeout = 5000): Promise<void> {
@@ -191,7 +200,7 @@ async function loadFixture(site: FixtureTab): Promise<{ requests: string[]; viol
 
 export async function testExtension(): Promise<void> {
     const site = await openTab();
-    const options = await openTab();
+    let options: FixtureTab | undefined;
     try {
         const { requests, violations } = await loadFixture(site);
         assert(!(await site.evaluate(panel)), "Panel stays off unrelated pages");
@@ -215,7 +224,13 @@ export async function testExtension(): Promise<void> {
         await site.evaluate(`document.addEventListener('click', event => {
             if (!(event.target instanceof HTMLAnchorElement) || !event.target.download) return;
             event.preventDefault();
-            fetch(event.target.href).then(response => response.text()).then(text => { document.body.dataset.exported = text; });
+            if (event.target.download.endsWith('.png')) {
+                const filename = event.target.download;
+                fetch(event.target.href).then(response => response.arrayBuffer()).then(bytes => {
+                    const view = new DataView(bytes);
+                    document.body.dataset.pngDownload = [filename, view.getUint32(0).toString(16), view.getUint32(16), view.getUint32(20), bytes.byteLength].join(',');
+                });
+            } else fetch(event.target.href).then(response => response.text()).then(text => { document.body.dataset.exported = text; });
         }, { capture: true })`);
         await site.evaluate(`${exportButton}.click()`);
         await site.waitFor("document.body.dataset.exported && JSON.parse(document.body.dataset.exported).entries.length === 0",
@@ -238,18 +253,15 @@ export async function testExtension(): Promise<void> {
         await site.send("DOM.enable");
         await site.send("DOM.getDocument");
         await site.send("CSS.enable");
-        const button = await site.send("Runtime.evaluate", { expression: primary });
-        assert(isRecord(button) && isRecord(button.result) && typeof button.result.objectId === "string", "Primary button");
-        const node = await site.send("DOM.requestNode", { objectId: button.result.objectId });
-        assert(isRecord(node) && typeof node.nodeId === "number" && node.nodeId > 0, "Primary button node ID");
-        await site.send("CSS.forcePseudoState", { nodeId: node.nodeId, forcedPseudoClasses: ["hover"] });
+        const primaryId = await site.nodeId(primary);
+        await site.send("CSS.forcePseudoState", { nodeId: primaryId, forcedPseudoClasses: ["hover"] });
         await site.waitFor(
             `getComputedStyle(${primary}, '::before').backgroundImage.includes('linear-gradient(135deg') &&
              getComputedStyle(${primary}, '::before').opacity === '1' &&
              getComputedStyle(${primary}).transform.startsWith('matrix(1.05,')`,
             "The primary button applies the requested gradient and hover scale",
         );
-        await site.send("CSS.forcePseudoState", { nodeId: node.nodeId, forcedPseudoClasses: [] });
+        await site.send("CSS.forcePseudoState", { nodeId: primaryId, forcedPseudoClasses: [] });
         assert(await site.evaluate(`getComputedStyle(${primary}).backgroundColor === 'rgb(255, 85, 0)' &&
             getComputedStyle(${primary}, '::before').transitionProperty === 'opacity'`),
             "The solid orange stays in place while the gradient fades on pointer exit");
@@ -313,10 +325,66 @@ export async function testExtension(): Promise<void> {
         ])));
         await site.waitFor(`${panelText}?.includes('В базе: 3')`, "Import merges only new entries");
         assert(await site.evaluate(`${panelText}?.includes('Добавлено оценок: 1')`), "Import reports how many entries were added");
+        const collection = "document.querySelector('[data-cinemetrics-collection]')";
+        await site.evaluate("document.querySelector('[data-cinemetrics-collection-tab]').click()");
+        await site.waitFor(`${collection}?.querySelectorAll('li').length === 3`, "The local tab includes the imported title as well as native ratings");
+        const nativeAll = "document.querySelector('.fixture-tabs .fixture-current')";
+        const nativeAllStyle = (color: string) => `getComputedStyle(${nativeAll}).borderBottomColor === 'rgba(0, 0, 0, 0)' &&
+            Array.from(${nativeAll}.children).every(text => getComputedStyle(text).color === '${color}')`;
+        const idleAll = nativeAllStyle("rgb(100, 100, 100)");
+        const hoveredAll = nativeAllStyle("rgb(20, 20, 20)");
+        assert(await site.evaluate(idleAll), "The selected native tab is muted in Collection");
+        const nativeAllId = await site.nodeId(nativeAll);
+        await site.send("CSS.forcePseudoState", { nodeId: nativeAllId, forcedPseudoClasses: ["hover"] });
+        assert(await site.evaluate(hoveredAll), "Hover darkens the native tab without underlining it in Collection");
+        assert(await site.evaluate(`${collection}.querySelector('time').dateTime === '${currentYear}-12-01T12:45:00' &&
+            ${collection}.querySelector('li:last-child').textContent.includes('Дата оценки неизвестна')`), "Newest order uses exact timestamps, with undated work last");
+        const beforeFiltering = requests.length;
+        await site.evaluate(`(() => {
+            const order = ${collection}.querySelector('[aria-label="Сортировка по дате оценки"]');
+            order.value = 'oldest';
+            order.dispatchEvent(new Event('change'));
+            ${collection}.querySelectorAll('.cm-collection-scores input')[7].click();
+            ${collection}.querySelectorAll('.cm-collection-scores input')[8].click();
+        })()`);
+        assert(await site.evaluate(`${collection}.querySelector('time').dateTime === '${previousYear}-12-01T12:54:00' &&
+            ${collection}.querySelectorAll('li').length === 2`), "Oldest order and disjoint rating selection work together");
+        await site.evaluate(`(() => {
+            ${collection}.querySelector('details').open = true;
+            ${collection}.querySelector('[aria-label="Включить жанр Drama"]').click();
+            ${collection}.querySelector('[aria-label="Включить жанр Comedy"]').click();
+        })()`);
+        assert(await site.evaluate(`${collection}.querySelectorAll('li').length === 2`), "Any genre matches both separate titles");
+        await site.evaluate(`(() => {
+            const mode = ${collection}.querySelector('[aria-label="Совпадение жанров"]');
+            mode.value = 'all';
+            mode.dispatchEvent(new Event('change'));
+        })()`);
+        assert(await site.evaluate(`${collection}.querySelectorAll('li').length === 0`), "All genres requires every chosen genre");
+        await site.evaluate(`${collection}.querySelector('[aria-label="Исключить жанр Drama"]').click()`);
+        assert(await site.evaluate(`${collection}.querySelectorAll('li').length === 1 &&
+            ${collection}.querySelector('li a').pathname === '/series/1102/'`), "Excluding a genre combines with the remaining include filter");
+        assert(requests.length === beforeFiltering, "Local sorting and filtering do not call the website");
         await site.evaluate("document.querySelector('[data-cinemetrics-stats-tab]').click()");
         await site.waitFor("document.querySelector('[data-cinemetrics-stats]')?.textContent.includes('Средняя оценка8')",
             "Statistics uses the local profile's actual ratings");
+        assert(await site.evaluate(hoveredAll), "Hover darkens the native tab without underlining it in Statistics");
+        await site.send("CSS.forcePseudoState", { nodeId: nativeAllId, forcedPseudoClasses: [] });
+        assert(await site.evaluate(idleAll), "The native tab returns to gray when hover ends in Statistics");
         const analysis = (section: string) => `document.querySelector('[data-cinemetrics-analysis="${section}"]')`;
+        assert(await site.evaluate(`${analysis("countries")}.textContent.includes('USA2') &&
+            ${analysis("countries")}.textContent.includes('для 2 из 3')`), "Country chart counts overlaps without inflating coverage");
+        assert(await site.evaluate(`${analysis("audience")}.querySelector('.cm-analysis-correlations').textContent === 'Пирсон—Спирмен—'`),
+            "An insufficient paired sample is shown as missing correlations");
+        await site.evaluate(`(() => {
+            const panel = document.querySelector('.cm-analysis-png');
+            panel.querySelector('select').value = 'countries';
+            panel.querySelector('button').click();
+        })()`);
+        await site.waitFor(`(() => {
+            const result = document.body.dataset.pngDownload?.split(',');
+            return result?.slice(0, 4).join(',') === 'kinopoisk-ki-countries.png,89504e47,1200,800' && Number(result[4]) > 12000;
+        })()`, "PNG action downloads a valid 1200 by 800 PNG");
         const distribution = analysis("distribution");
         assert(await site.evaluate(`${distribution}.querySelectorAll('button[data-score]').length === 10 &&
             getComputedStyle(${distribution}).borderRadius === '14px' &&
@@ -334,9 +402,36 @@ export async function testExtension(): Promise<void> {
         await site.evaluate(`${genres}.querySelectorAll('.cm-analysis-pill')[1].click()`);
         assert(await site.evaluate(`${genres}.querySelector('.cm-analysis-genre').textContent.includes('Comedy9,00')`),
             "Genre toggle ranks genres using average personal scores from the metadata");
-        await site.evaluate(`${genres}.querySelector('.cm-analysis-genre').click()`);
+        const genreRow = `${genres}.querySelector('.cm-analysis-genre')`;
+        const genreId = await site.nodeId(genreRow);
+        await site.send("CSS.forcePseudoState", { nodeId: genreId, forcedPseudoClasses: ["hover"] });
+        await site.waitFor(`getComputedStyle(${genreRow}).backgroundColor === 'rgb(237, 237, 237)'`, "The whole genre row gains a gray hover background");
+        assert(await site.evaluate(`(() => {
+            ${genreRow}.click();
+            return ${genres}.querySelector('.cm-analysis-results').parentElement.hasAttribute('data-cinemetrics-height-changing');
+        })()`), "Selecting a genre animates the result section");
+        await site.send("CSS.forcePseudoState", { nodeId: genreId, forcedPseudoClasses: [] });
         assert(await site.evaluate(`${genres}.querySelector('.cm-analysis-results a').pathname === '/series/1102/'`),
             "A genre row filters titles with matching local metadata");
+        await site.evaluate(`${genres}.querySelector('.cm-analysis-results button:last-child').click()`);
+        await site.waitFor(`${genres}.querySelector('.cm-analysis-results').parentElement.hidden`, "The result list can collapse from its own footer");
+
+        const countryPanel = analysis("countries");
+        const countryToggle = `${countryPanel}.querySelector('.cm-analysis-show-all')`;
+        assert(await site.evaluate(`(() => {
+            ${countryToggle}.click();
+            return ${countryPanel}.querySelectorAll('.cm-analysis-stat-bar').length === 12 &&
+                ${countryPanel}.querySelector('.cm-analysis-stat-bars').hasAttribute('data-cinemetrics-height-changing');
+        })()`), "Showing all countries animates the full list");
+        await site.waitFor(`!${countryPanel}.querySelector('.cm-analysis-stat-bars').hasAttribute('data-cinemetrics-height-changing')`,
+            "The expanded country list reaches its final height");
+        await site.evaluate(`(() => {
+            ${countryToggle}.scrollIntoView({ block: 'center', behavior: 'instant' });
+            ${countryToggle}.click();
+        })()`);
+        await site.waitFor(`${countryPanel}.querySelectorAll('.cm-analysis-stat-bar').length === 10 &&
+            ${countryPanel}.getBoundingClientRect().top >= 65 && ${countryPanel}.getBoundingClientRect().top <= 90`,
+            "Collapsing the full country list returns to its heading");
 
         assert(await site.evaluate(`${analysis("average")}.querySelectorAll('svg circle').length === 2 &&
             ${analysis("growth")}.querySelector('.cm-analysis-column:last-child .cm-analysis-column-value').textContent === '2' &&
@@ -378,6 +473,15 @@ export async function testExtension(): Promise<void> {
         assert(await site.evaluate(`${analysis("runtime")}.querySelector('.cm-analysis-runtime-total').textContent.includes('45 мин') &&
             ${analysis("runtime")}.textContent.includes('1 из 2 оценённых фильмов')`),
             "Catalogue runtime excludes series and uses known whole-film minutes");
+        assert(await site.evaluate(`(() => {
+            const runtime = ${analysis("runtime")};
+            runtime.style.width = '200px';
+            const note = runtime.querySelector('p');
+            const fits = note.scrollWidth === note.clientWidth && note.offsetHeight > 30 &&
+                note.textContent.endsWith('1,07 дня.');
+            runtime.style.removeProperty('width');
+            return fits;
+        })()`), "The full runtime caption wraps on narrow cards and has one period");
         assert(await site.evaluate(`${analysis("records")}.querySelectorAll('.cm-analysis-record').length === 6 &&
             ${analysis("records")}.querySelector('a').pathname === '/film/1101/'`),
             "Personal records include the oldest rated film and link to it");
@@ -403,6 +507,26 @@ export async function testExtension(): Promise<void> {
         await site.evaluate(`${calendarPeriod}.value = 'all'; ${calendarPeriod}.dispatchEvent(new Event('change'));`);
         assert(await site.evaluate("document.querySelectorAll('.cm-activity-year').length === 2"), "All years shows both calendars");
         await site.evaluate(`(() => {
+            const collapse = document.querySelector('.cm-activity-collapse');
+            collapse.scrollIntoView({ block: 'center', behavior: 'instant' });
+            collapse.click();
+        })()`);
+        await site.waitFor(`${calendarPeriod}.value === '${previousYear}' && document.querySelectorAll('.cm-activity-year').length === 1 &&
+            document.querySelector('.cm-activity').getBoundingClientRect().top >= 65`, "Collapsing all years returns to the previous year and the calendar heading");
+        const statsRoot = "document.querySelector('[data-cinemetrics-stats]')";
+        const statsTab = "document.querySelector('[data-cinemetrics-stats-tab]')";
+        assert(await site.evaluate(`(() => {
+            const collapse = document.querySelector('.cm-analysis-footer button');
+            collapse.scrollIntoView({ block: 'center', behavior: 'instant' });
+            collapse.click();
+            return ${statsRoot}.hasAttribute('data-cinemetrics-height-changing');
+        })()`), "The statistics footer starts an animated collapse");
+        await site.waitFor(`${statsRoot}.hidden && document.activeElement === ${statsTab} &&
+            ${statsTab}.getBoundingClientRect().top >= 0 && ${statsTab}.getBoundingClientRect().bottom <= innerHeight`,
+            "Closing the full statistics moves the viewport and keyboard focus back to its tab");
+        await site.evaluate(`${statsTab}.click()`);
+        await site.waitFor(`${statsRoot}.querySelector('.cm-activity') && !${statsRoot}.hidden`, "Statistics reopens after its footer closes it");
+        await site.evaluate(`(() => {
             const previous = document.querySelector('#fixture-posters');
             const replacement = document.createElement('div');
             replacement.id = previous.id;
@@ -417,6 +541,8 @@ export async function testExtension(): Promise<void> {
         })()`);
         await site.waitFor(`document.querySelector('[data-cinemetrics-stats]')?.hidden && ${nativeVisibility("!==")}`,
             "The native Online tab restores the original content");
+        assert(await site.evaluate(`getComputedStyle(${nativeAll}.firstElementChild).color === 'rgb(20, 20, 20)' &&
+            getComputedStyle(${nativeAll}).borderBottomColor === 'rgb(255, 85, 0)'`), "Closing an extension view restores native active styles");
         await site.evaluate(`${primary}.click()`);
         await site.waitFor(`${panelText}?.includes('Загружено страниц: 1')`, "Collection update reaches the first checkpoint");
         await site.evaluate(`${buttons("Остановить")}[0].click()`);
@@ -441,6 +567,7 @@ export async function testExtension(): Promise<void> {
             const grid = document.querySelector('#fixture-grid').cloneNode(true);
             grid.querySelector('[data-cinemetrics-ratings-panel]')?.remove();
             grid.querySelector('[data-cinemetrics-stats-tab]')?.remove();
+            grid.querySelector('[data-cinemetrics-collection-tab]')?.remove();
             grid.querySelector('[data-cinemetrics-stats]')?.remove();
             grid.className = 'styles_mainContainer__newHash';
             grid.querySelector('#fixture-slot').className = 'styles_contentSlot__newHash';
@@ -466,9 +593,14 @@ export async function testExtension(): Promise<void> {
 
         const optionsPage = chrome.runtime.getManifest().options_ui?.page;
         assert(optionsPage, "The root manifest must declare the options page");
-        await options.send("Page.navigate", { url: testBrowser.runtime.getURL(optionsPage) });
+        await chrome.runtime.openOptionsPage();
+        const [opened] = await testBrowser.tabs.query({ active: true, currentWindow: true });
+        assert(typeof opened?.id === "number" && opened.id !== site.target.tabId, "Options opens in a separate active tab");
+        options = new FixtureTab(opened.id);
+        await testBrowser.debugger.attach(options.target, "1.3");
         await options.waitFor(
-            "document.querySelector('#profile-bindings')?.textContent.includes('SampleViewer')",
+            `location.href === ${JSON.stringify(chrome.runtime.getURL(optionsPage))} &&
+             document.querySelector('#profile-bindings')?.textContent.includes('SampleViewer')`,
             "Options did not read the saved binding",
         );
         assert(
@@ -518,6 +650,6 @@ export async function testExtension(): Promise<void> {
         assert(requests.filter((request) => request === shortcutPath).length === 1, "No request precedes the server deadline");
     } finally {
         await testBrowser.tabs.remove(site.target.tabId);
-        await testBrowser.tabs.remove(options.target.tabId);
+        if (options) await testBrowser.tabs.remove(options.target.tabId);
     }
 }

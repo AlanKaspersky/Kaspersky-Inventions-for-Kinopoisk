@@ -18,6 +18,8 @@ async function prepareExtension(path: string): Promise<void> {
     const { manifest, worker, files } = await readRuntimePackage(".");
     await writeRuntimePackage(path, files);
     assert.equal(manifest.permissions, undefined, "No special permission in the production manifest");
+    assert(isRecord(manifest.action), "The manifest declares a toolbar action");
+    assert.equal(manifest.action.default_popup, undefined, "The toolbar click reaches the options handler");
     const background = manifest.background;
     assert(isRecord(background));
     await writeFile(

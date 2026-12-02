@@ -9,6 +9,7 @@ declare const chrome: {
     id: string;
     getURL(path: string): string;
     getManifest(): { options_ui?: { page: string } };
+    openOptionsPage(): Promise<void>;
     sendMessage(message: unknown): Promise<unknown>;
     onMessage: {
       addListener(listener: (
@@ -17,5 +18,8 @@ declare const chrome: {
         reply: (response: unknown) => void,
       ) => true | undefined): void;
     };
+  };
+  action: {
+    onClicked: { addListener(listener: () => void): void };
   };
 };

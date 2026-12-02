@@ -7,7 +7,7 @@ import { card, column, columns, fixed, horizontalBar, integer, metrics, node, pe
 const ageLabels = ["Год выхода", "1–2 года", "3–5 лет", "6–10 лет", "11–20 лет", "Более 20 лет"];
 const runtimeLabels = ["До 80 минут", "81–100 минут", "101–120 минут", "121–140 минут", "141–160 минут", "Более 160 минут"];
 const hourFormatter = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "hour", unitDisplay: "long" });
-const dayFormatter = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "day", unitDisplay: "short", maximumFractionDigits: 2 });
+const dayFormatter = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "day", unitDisplay: "long", maximumFractionDigits: 2 });
 const pauseFormatter = new Intl.NumberFormat("ru-RU", { style: "unit", unit: "day", unitDisplay: "long" });
 
 function ratingLabel(average: number | null): string {

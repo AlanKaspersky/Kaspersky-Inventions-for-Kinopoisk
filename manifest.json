@@ -1,11 +1,15 @@
 {
     "manifest_version": 3,
     "name": "Kinopoisk: Kaspersky's Inventions",
-    "version": "1.0.0",
-    "description": "Локальные инструменты для страницы оценок Кинопоиска.",
+    "version": "1.0.3",
+    "description": "Расширенная персональная статистика оценок фильмов и сериалов на Кинопоиске, а также графики и диаграммы по вашей коллекции.",
     "minimum_chrome_version": "120",
     "background": { "service_worker": "dist/background.js", "type": "module" },
     "options_ui": { "page": "templates/options.html", "open_in_tab": true },
+    "action": {
+        "default_title": "Настройки Kinopoisk KI",
+        "default_icon": { "16": "assets/icons/icon16.png", "32": "assets/icons/icon32.png" }
+    },
     "icons": {
         "16": "assets/icons/icon16.png",
         "32": "assets/icons/icon32.png",

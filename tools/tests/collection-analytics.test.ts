@@ -19,6 +19,18 @@ function metadata(kinopoiskId: number, fields: Record<string, unknown>): WorkMet
     return parsed;
 }
 
+test("counts coproductions once per country and once in coverage", () => {
+    const { countries, countryCoverage } = summarizeRatings([
+        entry(1, 10, null, null, metadata(1, { countries: ["Россия", "россия", "Франция"] })),
+        entry(2, 6, null, null, metadata(2, { countries: ["Россия"] })),
+        entry(3, 8, null, null),
+    ]).analytics;
+    assert.equal(countryCoverage, 2);
+    assert.deepEqual(countries, [
+        { name: "Россия", count: 2, average: 8, high: 1 }, { name: "Франция", count: 1, average: 10, high: 1 },
+    ]);
+});
+
 test("builds score buckets, the even median, and dated yearly averages and growth", () => {
     const { average, analytics } = summarizeRatings([
         entry(1, 10, "2024-12-31T23:59:00", null),
